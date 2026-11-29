@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """登录与权限：会话、密码哈希、角色校验。
 
-角色：admin（系统管理员）、operator（操作员）、informant（学生信息员）。
+角色：admin（系统管理员）、supervisor（督导中心）、college（二级学院）、informant（学生信息员）。
 账号即学号/工号；首次登录必须改密。
 """
 from __future__ import annotations
@@ -14,7 +14,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import store
 
-ROLES = {"admin": "系统管理员", "operator": "操作员", "informant": "学生信息员"}
+ROLES = {"admin": "系统管理员", "supervisor": "督导中心", "college": "二级学院", "informant": "学生信息员"}
+LEGACY_ROLES = {"operator": "supervisor"}
 DEFAULT_ADMIN = ("admin", "admin123")
 FAIL_LIMIT = 5
 FAIL_WINDOW = 600
@@ -107,7 +108,7 @@ def roles_required(*roles):
     return deco
 
 
-STAFF = ("admin", "operator")
+STAFF = ("admin", "supervisor", "college")
 
 
 def wants_json() -> bool:

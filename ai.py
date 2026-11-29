@@ -23,7 +23,8 @@ DEFAULT_CONFIG = {
         "timeout": 60,
     },
     "rules": rules_mod.DEFAULT_RULES,
-    "ui": {"org_name": "教育督导中心", "system_name": "教育督导中心信息员评教分析平台"},
+    "ui": {"org_name": "教育督导中心", "system_name": "教育督导中心信息员评教分析平台",
+           "copyright": "", "notice": "", "support": ""},
 }
 
 

@@ -39,6 +39,9 @@ PUBLIC_PREFIX = ("/static/", "/favicon", "/api/auth/login", "/api/health")
 ADMIN_ONLY = ("/api/users", "/api/teachers", "/api/informants", "/api/teaching", "/api/classes",
               "/api/feedback", "/api/roster")
 MY_PREFIX = ("/api/my", "/api/auth")
+RULES_ZONE = ("/api/rules", "/api/recalc")
+SETTINGS_ZONE = ("/api/settings",)
+CHAT_ZONE = ("/api/chat",)
 
 
 @app.before_request
@@ -58,13 +61,23 @@ def _guard():
     role = g.user.get("role")
     if path.startswith(MY_PREFIX):
         return None
-    if path.startswith(ADMIN_ONLY) and role != "admin":
-        return jsonify({"error": "仅系统管理员可操作", "code": "forbidden"}), 403
     if role == "informant":
         if auth.wants_json():
             return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
         return redirect(url_for("index"))
+    if path.startswith(ADMIN_ONLY) and role != "admin":
+        return jsonify({"error": "仅系统管理员可操作", "code": "forbidden"}), 403
+    if path.startswith(RULES_ZONE) and role not in ("admin", "supervisor"):
+        return jsonify({"error": "规则配置仅督导中心与系统管理员可操作", "code": "forbidden"}), 403
+    if path.startswith(SETTINGS_ZONE) and role != "admin":
+        return jsonify({"error": "系统设置仅系统管理员可操作", "code": "forbidden"}), 403
+    if path.startswith(CHAT_ZONE) and role == "college":
+        return jsonify({"error": "二级学院账号不开放数据问答", "code": "forbidden"}), 403
+    if role == "college" and request.method in ("POST", "PUT", "PATCH", "DELETE") \
+            and path.startswith("/api/batches"):
+        return jsonify({"error": "二级学院账号为只读权限", "code": "forbidden"}), 403
     return None
+
 
 
 @app.context_processor
@@ -102,6 +115,7 @@ AGG_MAX = 6
 
 def clear_agg_cache():
     AGG_CACHE.clear()
+    COLLEGE_VIEW_CACHE.clear()
 
 
 def _scope_args():
@@ -182,7 +196,7 @@ def _scope_res(bid):
     return _build_scope(sc)
 
 
-def _colleges_payload(res):
+def _colleges_payload(res, mine=""):
     led = store.get_ledger(res["meta"]["id"]) if res.get("meta") else {}
     rows = []
     for _, r in res["colleges"].iterrows():
@@ -207,9 +221,13 @@ def _colleges_payload(res):
             "verify_max": _num(r.verify_max), "ledger_max": _num(r.ledger_max),
             "bonus_max": _num(r.bonus_max),
             "note": l.get("note", ""),
+            "self": bool(mine) and r.college == mine,
         })
     rows.sort(key=lambda x: -(x["verify"] or 0))
+    for i, r in enumerate(rows, 1):
+        r["rank"] = i
     return rows
+
 
 
 def _informants_payload(res):
@@ -228,12 +246,78 @@ def _informants_payload(res):
     return rows
 
 
+# ------------------------------------------------------------------ 二级学院账号：数据裁剪
+COLLEGE_VIEW_CACHE: dict = {}
+COLLEGE_VIEW_MAX = 12
+
+
+def _my_college():
+    u = getattr(g, "user", None) or {}
+    return (u.get("college") or "").strip() if u.get("role") == "college" else ""
+
+
+def _zero_metrics(base):
+    m = dict(base or {})
+    for k in ("records", "valid", "invalid", "informants", "classes", "colleges", "teachers",
+              "courses", "A", "B", "C", "D", "dup_rows", "dup_persons", "self_dup", "early",
+              "zero_persons", "class_segs", "college_provided", "college_fallback", "batch_count"):
+        if k in m:
+            m[k] = 0
+    m["rate"] = 0
+    m["early_rate"] = 0
+    m["ontime_rate"] = 0
+    m["within7_rate"] = 0
+    m["reasons"] = {}
+    m["top_issues"] = []
+    return m
+
+
+def _college_view(res):
+    """把批次结果裁剪为本学院范围并重算指标；非学院账号原样返回。"""
+    col = _my_college()
+    if not col or not res:
+        return res
+    meta = res.get("meta") or {}
+    sc = _scope_args()
+    key = (meta.get("id"), sc["mode"], sc["ay"], sc["term"], sc["start"], sc["end"], col)
+    if key in COLLEGE_VIEW_CACHE:
+        return COLLEGE_VIEW_CACHE[key]
+    df = res.get("records")
+    if df is None or "college" not in getattr(df, "columns", []):
+        return res
+    sub = df[df["college"] == col].reset_index(drop=True)
+    cfg = {"rules": (res.get("config") or {}).get("rules") or {}, "term": meta.get("term") or ""}
+    try:
+        view = engine.aggregate(sub, cfg) if not sub.empty else None
+    except Exception:  # noqa: BLE001
+        view = None
+    if view is None:
+        view = {"records": sub, "metrics": _zero_metrics(res.get("metrics")),
+                "colleges": res["colleges"].iloc[0:0] if "colleges" in res else None,
+                "informants": res["informants"].iloc[0:0] if "informants" in res else None,
+                "config": res.get("config") or {}}
+    view["meta"] = dict(meta)
+    view["meta"]["scoped_college"] = col
+    view["meta"]["scope"] = (view.get("metrics") or {}).get("term", meta.get("term", ""))
+    if len(COLLEGE_VIEW_CACHE) >= COLLEGE_VIEW_MAX:
+        COLLEGE_VIEW_CACHE.pop(next(iter(COLLEGE_VIEW_CACHE)))
+    COLLEGE_VIEW_CACHE[key] = view
+    return view
+
+
+def clear_college_cache():
+    COLLEGE_VIEW_CACHE.clear()
+
+
+
 # ------------------------------------------------------------------ 页面
 @app.get("/")
 def index():
     cfg = ai.load_config()
-    return render_template("index.html", org=cfg["ui"].get("org_name", "教育督导中心"),
-                           system_name=cfg["ui"].get("system_name", "教育督导中心信息员评教分析平台"))
+    ui = cfg["ui"]
+    return render_template("index.html", org=ui.get("org_name", "教育督导中心"),
+                           system_name=ui.get("system_name", "教育督导中心信息员评教分析平台"),
+                           copyright=ui.get("copyright", ""), notice=ui.get("notice", ""))
 
 
 @app.get("/login")
@@ -241,8 +325,10 @@ def login_page():
     if session.get("uid"):
         return redirect(url_for("index"))
     cfg = ai.load_config()
-    return render_template("login.html", org=cfg["ui"].get("org_name", "教育督导中心"),
-                           system_name=cfg["ui"].get("system_name", "教育督导中心信息员评教分析平台"))
+    ui = cfg["ui"]
+    return render_template("login.html", org=ui.get("org_name", "教育督导中心"),
+                           system_name=ui.get("system_name", "教育督导中心信息员评教分析平台"),
+                           copyright=ui.get("copyright", ""), notice=ui.get("notice", ""))
 
 
 # ------------------------------------------------------------------ 认证
@@ -300,8 +386,11 @@ def health():
 @app.get("/api/state")
 def state():
     cfg = ai.load_config()
-    return jsonify({"batches": store.list_batches(), "settings": ai.masked(cfg),
-                    "org": cfg["ui"].get("org_name"), "system_name": cfg["ui"].get("system_name")})
+    role = (getattr(g, "user", None) or {}).get("role")
+    settings = ai.masked(cfg) if role == "admin" else {"ui": ai.masked(cfg).get("ui", {})}
+    return jsonify({"batches": store.list_batches(), "settings": settings,
+                    "org": cfg["ui"].get("org_name"), "system_name": cfg["ui"].get("system_name"),
+                    "ui": cfg["ui"], "role": role})
 
 
 # ------------------------------------------------------------------ 批次
@@ -356,9 +445,10 @@ def remove(bid):
 
 @app.get("/api/batches/<int:bid>/summary")
 def summary(bid):
-    res = _scope_res(bid)
-    if not res:
+    full = _scope_res(bid)
+    if not full:
         return jsonify({"error": "批次不存在"}), 404
+    res = _college_view(full)
     b = store.get_batch(bid) if bid else None
     m = dict(res["metrics"])
     m["quota_rate"] = (res["config"].get("rules") or {}).get("informant", {}).get("quota_rate", .15)
@@ -368,20 +458,21 @@ def summary(bid):
                  "term": meta.get("term") or (b or {}).get("term", ""),
                  "created_at": meta.get("created_at") or (b or {}).get("created_at", ""),
                  "source": meta.get("source_name") or (b or {}).get("source_name", ""),
-                 "aggregate": bool(meta.get("aggregate")), "scope": m.get("term", "")},
+                 "aggregate": bool(meta.get("aggregate")), "scope": m.get("term", ""),
+                 "scoped_college": meta.get("scoped_college") or ""},
         "metrics": m,
-        "colleges": _colleges_payload(res),
-        "informants": _informants_payload(res),
+        "colleges": _colleges_payload(full, mine=_my_college()),
+        "informants": _informants_payload(res) if res.get("informants") is not None else [],
         "reasons": m.get("top_issues", []),
     })
 
 
 @app.get("/api/batches/<int:bid>/records")
 def records(bid):
-    res = _scope_res(bid)
-    if not res:
+    full = _scope_res(bid)
+    if not full:
         return jsonify({"error": "批次不存在"}), 404
-    df = res["records"]
+    df = _college_view(full)["records"]
     valid = request.args.get("valid", "")
     college = request.args.get("college", "")
     reason = request.args.get("reason", "")
@@ -426,18 +517,19 @@ def records(bid):
 
 @app.get("/api/batches/<int:bid>/informants")
 def informants(bid):
-    res = _scope_res(bid)
-    if not res:
+    full = _scope_res(bid)
+    if not full:
         return jsonify({"error": "批次不存在"}), 404
-    return jsonify({"rows": _informants_payload(res)})
+    res = _college_view(full)
+    return jsonify({"rows": _informants_payload(res) if res.get("informants") is not None else []})
 
 
 @app.get("/api/batches/<int:bid>/colleges")
 def colleges(bid):
-    res = _scope_res(bid)
-    if not res:
+    full = _scope_res(bid)
+    if not full:
         return jsonify({"error": "批次不存在"}), 404
-    return jsonify({"rows": _colleges_payload(res)})
+    return jsonify({"rows": _colleges_payload(full, mine=_my_college())})
 
 
 @app.post("/api/batches/<int:bid>/ledger")
@@ -463,13 +555,13 @@ def ledger(bid):
     store.set_ledger(bid, college, l, b, d.get("note", ""))
     clear_agg_cache()
     res = _scope_res(bid)
-    return jsonify({"ok": True, "rows": _colleges_payload(res)})
+    return jsonify({"ok": True, "rows": _colleges_payload(res, mine=_my_college())})
 
 
 # ------------------------------------------------------------------ 导出
 @app.get("/api/batches/<int:bid>/export.xlsx")
 def export_xlsx(bid):
-    res = _scope_res(bid)
+    res = _college_view(_scope_res(bid))
     if not res:
         return jsonify({"error": "批次不存在"}), 404
     meta = res.get("meta") or {}
@@ -485,7 +577,7 @@ def export_xlsx(bid):
 @app.get("/api/batches/<int:bid>/report")
 def report_file(bid):
     fmt = request.args.get("format", "md")
-    res = _scope_res(bid)
+    res = _college_view(_scope_res(bid))
     if not res:
         return jsonify({"error": "批次不存在"}), 404
     meta = res.get("meta") or {}
@@ -504,7 +596,7 @@ def report_file(bid):
 
 @app.get("/api/batches/<int:bid>/report/preview")
 def report_preview(bid):
-    res = _scope_res(bid)
+    res = _college_view(_scope_res(bid))
     if not res:
         return jsonify({"error": "批次不存在"}), 404
     led = {} if (res.get("meta") or {}).get("aggregate") else store.get_ledger(bid)
@@ -710,11 +802,13 @@ def save_user():
     d = request.get_json(force=True) or {}
     username = (d.get("username") or "").strip()
     name = (d.get("name") or "").strip()
-    role = d.get("role") or "operator"
+    role = d.get("role") or "college"
     if not username or not name:
         return jsonify({"error": "账号与姓名必填"}), 400
     if role not in auth.ROLES:
         return jsonify({"error": "角色不正确"}), 400
+    if role == "college" and not (d.get("college") or "").strip():
+        return jsonify({"error": "二级学院账号必须选择所属学院"}), 400
     old = store.get_user(username)
     pw = d.get("password") or ("" if old else username)
     uid = store.upsert_user(username, name, role, d.get("college", ""), d.get("phone", ""),

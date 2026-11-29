@@ -40,9 +40,10 @@ button:disabled{opacity:.6;cursor:default}
       <h1>{{ system_name }}</h1>
       <p>{{ org }}　教学质量反馈管理</p>
       <ul>
-        <li>系统管理员：账号与名册、反馈数据、规则全部可管</li>
-        <li>操作员：查看分析、导入数据、导出报表与考核</li>
-        <li>学生信息员：本人履职情况、学院与班级通报、继续评教</li>
+        <li>系统管理员：账号、名册、数据、规则与展示设置全部可管</li>
+        <li>督导中心：查看全校数据、配置规则、导出报表与考核</li>
+        <li>二级学院：本院学生报送的评价、本院分析报告与全校排名</li>
+        <li>学生信息员：本人履职情况、本人评教明细与继续评教</li>
       </ul>
     </div>
     <div style="font-size:11px;color:#9fc0dd">数据仅存放在本单位服务器，不对外上传</div>
@@ -58,8 +59,9 @@ button:disabled{opacity:.6;cursor:default}
       <button id="btn" type="submit">登 录</button>
       <div class="msg" id="msg"></div>
     </form>
+    {% if notice %}<div class="tip" style="color:#456">{% for line in notice.split("\n") %}{{ line }}<br>{% endfor %}</div>{% endif %}
     <div class="tip">忘记密码请联系系统管理员重置；连续输错 5 次将锁定 10 分钟。</div>
-    <div class="foot">© {{ org }}</div>
+    <div class="foot">{{ copyright or ("© " ~ org) }}</div>
   </div>
 </div>
 <script>

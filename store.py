@@ -76,6 +76,8 @@ def init_db():
         cols = {r["name"] for r in c.execute("PRAGMA table_info(feedback)").fetchall()}
         if "class_place" not in cols:
             c.execute("ALTER TABLE feedback ADD COLUMN class_place TEXT")
+        # 老库角色迁移：原“操作员(operator)”并入督导中心
+        c.execute("UPDATE users SET role='supervisor' WHERE role='operator'")
 
 
 def add_batch(name, term, source_name, stored_path, config, metrics):

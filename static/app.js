@@ -7,18 +7,18 @@ const num = (x, d = 1) => (x == null || Number.isNaN(x)) ? "—" : Number(x).toF
 const int = (x) => (x == null ? "—" : Number(x).toLocaleString("zh-CN"));
 
 const PAGES = {
-  overview: ["概览", "本批次判定结果与主要指标", "admin,operator"],
-  import: ["数据导入", "上传反馈系统导出表", "admin,operator"],
-  records: ["判定明细", "逐条结论与判定依据", "admin,operator"],
-  colleges: ["学院分析", "按信息员所属学院对比", "admin,operator"],
-  informants: ["信息员考核", "六维赋分与院内排名", "admin,operator"],
-  exam: ["学院考核", "可核验得分与台账分", "admin,operator"],
-  export: ["报表导出", "Excel 台账与分析报告", "admin,operator"],
-  chat: ["数据问答", "本期数据与制度口径", "admin,operator"],
+  overview: ["概览", "本批次判定结果与主要指标", "admin,supervisor,college"],
+  import: ["数据导入", "上传反馈系统导出表", "admin,supervisor"],
+  records: ["判定明细", "逐条结论与判定依据", "admin,supervisor,college"],
+  colleges: ["学院分析", "全校学院对比与排名", "admin,supervisor,college"],
+  informants: ["信息员考核", "六维赋分与院内排名", "admin,supervisor"],
+  exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college"],
+  export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college"],
+  chat: ["数据问答", "本期数据与制度口径", "admin,supervisor"],
   roster: ["名册管理", "教师、信息员、任课关系与班级台账", "admin"],
   users: ["账号管理", "账号、角色与初始密码", "admin"],
-  rules: ["规则配置", "判定阈值、比例与分值", "admin,operator"],
-  settings: ["设置", "问答接口与单位信息", "admin,operator"],
+  rules: ["规则配置", "判定阈值、比例与分值", "admin,supervisor"],
+  settings: ["系统设置", "问答接口、展示与版权说明", "admin"],
   my: ["我的反馈", "本人履职情况与无效条目", "informant"],
   submit: ["继续评教", "提交新的随堂评教反馈", "informant"],
 };
@@ -67,7 +67,7 @@ async function api(path, opt = {}) {
   return data;
 }
 function can(page) {
-  const roles = (PAGES[page] || [])[2] || "admin,operator";
+  const roles = (PAGES[page] || [])[2] || "admin,supervisor";
   const role = (S.me || {}).role || "";
   return roles.split(",").includes(role);
 }
@@ -358,6 +358,10 @@ function renderEmpty(v) {
 /* ---------------------------------------------------------------- 概览 */
 function renderOverview(v) {
   const m = S.sum.metrics, c = S.sum.colleges, reasons = S.sum.reasons || [];
+  const mineCol = (S.me || {}).role === "college" ? (S.me.college || "") : "";
+  const scopeBanner = mineCol
+    ? `<div class="scope-note">本学院视角：<b>${esc(mineCol)}</b>。下列指标只统计本学院信息员报送的反馈；学院排名与全校有效率可在「学院分析」查看。</div>`
+    : "";
   const lv = m.levels || {};
   const zero = m.zero_persons || 0;
   const high = c.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0));
@@ -388,7 +392,7 @@ function renderOverview(v) {
       d: `源表填写 ${int(m.college_provided)} 条，建议补填「学生信息员学院」`, s: "warn" });
   }
   const sl = scopeLabel();
-  v.innerHTML = `
+  v.innerHTML = `${scopeBanner}
   ${sl ? `<div class="scope-note">统计范围：<b>${esc(sl)}</b>${m.date_from ? `　提交时间 ${esc(m.date_from)} 至 ${esc(m.date_to)}` : ""}　共 ${int(m.records)} 条反馈、${int(m.informants)} 名信息员</div>` : ""}
   <div class="kpis">
     <div class="kpi"><div class="lab">${sl ? "统计范围内" : "本期"}反馈总量</div><div class="val">${int(m.records)}<small>条</small></div>
@@ -431,7 +435,8 @@ function renderOverview(v) {
       <div class="card-h"><h3>质量等级结构</h3><div class="desc">A/B/C 计入有效，D 为无效</div></div>
       <div class="card-pad">${gradeBar}
         <div class="divider"></div>
-        <div class="row between small"><span class="muted">平均质量分</span><b>${num((S.sum.colleges.reduce((s, r) => s + (r.avgscore || 0) * r.records, 0)) / total)} 分</b></div>
+        <div class="row between small"><span class="muted">平均质量分</span><b>${num(((S.sum.colleges.find(r => r.self) || {}).avgscore ??
+          (S.sum.colleges.reduce((s, r) => s + (r.avgscore || 0) * r.records, 0)) / total))} 分</b></div>
         <div class="row between small mt8"><span class="muted">7 日内提交率</span><b>${pct(m.within7_rate)}</b></div>
         <div class="row between small mt8"><span class="muted">人均有效条数</span><b>${num(m.valid / Math.max(1, m.informants))} 条</b></div>
         <div class="row between small mt8"><span class="muted">A级占有效反馈</span><b>${pct(m.A / Math.max(1, m.valid))}</b></div>
@@ -732,13 +737,16 @@ function collegeDrawer(r) {
 /* ---------------------------------------------------------------- 学院分析 */
 function renderColleges(v) {
   const rows = S.sum.colleges;
+  const isCol = !!((S.me || {}).role === "college");
+  const selfRow = rows.find(r => r.self);
   const avg = rows.reduce((s, r) => s + r.rate, 0) / rows.length;
   const best = rows.slice().sort((a, b) => b.rate - a.rate)[0];
   const worst = rows.slice().sort((a, b) => a.rate - b.rate)[0];
   v.innerHTML = `
   <div class="kpis">
-    <div class="kpi accent"><div class="lab">全校有效率</div><div class="val">${pct(S.sum.metrics.rate)}</div>
-      <div class="foot">有效 ${int(S.sum.metrics.valid)} / ${int(S.sum.metrics.records)} 条</div></div>
+    <div class="kpi accent"><div class="lab">${isCol ? "本学院有效率" : "全校有效率"}</div>
+      <div class="val">${pct(isCol && selfRow ? selfRow.rate : S.sum.metrics.rate)}</div>
+      <div class="foot">有效 ${int(isCol && selfRow ? selfRow.valid : S.sum.metrics.valid)} / ${int(isCol && selfRow ? selfRow.records : S.sum.metrics.records)} 条</div></div>
     <div class="kpi"><div class="lab">院内平均有效率</div><div class="val">${pct(avg)}</div>
       <div class="foot">${rows.length} 个学院简单平均</div></div>
     <div class="kpi"><div class="lab">有效率最高</div><div class="val" style="font-size:19px;line-height:1.5">${esc(best.college)}</div>
@@ -750,11 +758,12 @@ function renderColleges(v) {
   <div class="card mt18">
     <div class="card-h"><h3>学院反馈质量对比</h3><div class="desc">点击行查看考核维度分解</div></div>
     <div class="table-wrap"><table class="data">
-      <thead><tr><th>信息员所属学院</th><th class="num">信息员</th><th class="num">提交</th><th class="num">有效</th>
+      <thead><tr><th class="num">全校排名</th><th>信息员所属学院</th><th class="num">信息员</th><th class="num">提交</th><th class="num">有效</th>
         <th style="min-width:120px">有效率</th><th class="num">模板重复率</th><th class="num">零有效</th>
         <th class="num">7日内提交</th><th class="num">人均有效</th><th class="num">平均质量分</th><th class="num">可核验(${S.sum.metrics.limits?.verify ?? 62})</th><th class="center">等次</th></tr></thead>
-      <tbody>${rows.map(r => `<tr class="linkish" data-c="${esc(r.college)}">
-        <td class="cell-strong">${esc(r.college)}</td><td class="num">${r.informants}</td><td class="num">${int(r.records)}</td>
+      <tbody>${rows.map(r => `<tr class="linkish" data-c="${esc(r.college)}"${r.self ? ' style="background:#f4f8fc"' : ""}>
+        <td class="num muted">${r.rank || ""}</td>
+        <td class="cell-strong">${esc(r.college)}${r.self ? ' <span class="badge ok">本院</span>' : ""}</td><td class="num">${r.informants}</td><td class="num">${int(r.records)}</td>
         <td class="num">${int(r.valid)}</td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap">${bar(r.rate)}<span class="small">${pct(r.rate)}</span></div></td>
         <td class="num">${pct(r.duprate)}</td><td class="num">${r.zero}</td><td class="num">${pct(r.week7)}</td>
@@ -878,7 +887,9 @@ function renderExam(v) {
   const cw = cp.weights || {}, ct = cp.targets || {}, tol = cp.tolerances || {}, zpts = cp.zero_points || [4, 2, 1];
   const avg = rows.reduce((s, r) => s + (r.verify || 0), 0) / rows.length;
   const agg = S.scope.mode !== "batch";
+  const ro = (S.me || {}).role === "college";
   v.innerHTML = `
+  ${ro ? `<div class="scope-note">本学院视角：<b>${esc(S.me.college || "")}</b>。本页展示全校学院考核排名，台账分由督导中心录入，学院账号只读。</div>` : ""}
   <div class="kpis">
     <div class="kpi accent"><div class="lab">可核验项平均</div><div class="val">${num(avg)}<small>/${VMAX}</small></div>
       <div class="foot">得分率 ${pct(avg / VMAX)}</div></div>
@@ -901,10 +912,10 @@ function renderExam(v) {
         <td class="center muted">${i + 1}</td><td class="cell-strong">${esc(r.college)}</td><td class="num">${r.informants}</td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="mini-bar ${(r.verify || 0) / VMAX >= .8 ? "" : (r.verify || 0) / VMAX >= .5 ? "low" : "bad"}" style="width:86px"><i style="width:${(r.verify || 0) / VMAX * 100}%"></i></div><span class="small">${num(r.verify)}</span></div></td>
         <td class="num">${num(r.current)}</td>
-        <td class="center"><input class="input" style="width:66px;padding:5px 8px" type="number" min="0" max="${LED}" step="0.5" value="${r.ledger}" data-led ${agg ? "disabled" : ""}></td>
-        <td class="center"><input class="input" style="width:60px;padding:5px 8px" type="number" min="0" max="${BON}" step="0.5" value="${r.bonus}" data-bon ${agg ? "disabled" : ""}></td>
+        <td class="center"><input class="input" style="width:66px;padding:5px 8px" type="number" min="0" max="${LED}" step="0.5" value="${r.ledger}" data-led ${agg || ro ? "disabled" : ""}></td>
+        <td class="center"><input class="input" style="width:60px;padding:5px 8px" type="number" min="0" max="${BON}" step="0.5" value="${r.bonus}" data-bon ${agg || ro ? "disabled" : ""}></td>
         <td class="num"><b>${num(r.total)}</b></td><td class="center">${levelBadge(r.level)}</td>
-        <td>${agg ? `<span class="small muted">—</span>` : `<button class="btn sm" data-save="${esc(r.college)}">保存</button>`}</td></tr>`).join("")}</tbody>
+        <td>${agg || ro ? `<span class="small muted">—</span>` : `<button class="btn sm" data-save="${esc(r.college)}">保存</button>`}</td></tr>`).join("")}</tbody>
     </table></div>
     <div class="card-pad small muted" style="border-top:1px solid var(--line-soft)">
       台账 ${LED} 分＝名单备案 ${(cp.ledger || {}).roster ?? 4}＋培训 ${(cp.ledger || {}).training ?? 4}＋整改台账 ${(cp.ledger || {}).closing ?? 5}＋结果运用 ${(cp.ledger || {}).apply ?? 3}，需学院报送材料后核验；加分 ${BON} 分由学院申报、督导中心认定。总分上限 ${VMAX + SUS + LED + BON}。
@@ -1123,10 +1134,15 @@ async function renderSettings(v) {
       </div>
 
       <div class="card mt18">
-        <div class="card-h"><h3>展示信息</h3><div class="desc">用于页面与导出表头</div></div>
+        <div class="card-h"><h3>展示与版权说明</h3><div class="desc">用于页面标题、登录页与页脚</div></div>
         <div class="card-pad">
+          <div class="field"><label>系统名称</label><input class="input" id="u-system" value="${esc(ui.system_name || "")}"></div>
           <div class="field"><label>单位名称</label><input class="input" id="u-org" value="${esc(ui.org_name || "")}"></div>
-          <div class="hint">判定阈值、优秀比例、考核分值在「规则配置」页调整。</div>
+          <div class="field"><label>版权说明（页脚）</label>
+            <input class="input" id="u-copyright" value="${esc(ui.copyright || "")}" placeholder="如：© 2026 泸州职业技术学院 教育督导中心　版权所有"></div>
+          <div class="field"><label>登录页公告</label>
+            <textarea class="input" id="u-notice" rows="3" placeholder="留空则不显示。可写使用说明、值班电话等。">${esc(ui.notice || "")}</textarea></div>
+          <div class="hint">保存后刷新页面生效；空值表示不显示。判定阈值、优秀比例、考核分值在「规则配置」页调整。</div>
         </div>
       </div>
     </div>
@@ -1172,7 +1188,8 @@ async function renderSettings(v) {
   $("#s-save").addEventListener("click", async () => {
     const payload = {
       ai: { base_url: $("#s-base").value.trim(), api_key: $("#s-key").value.trim(), model: $("#s-model").value.trim(), temperature: Number($("#s-temp").value || 0.2) },
-      ui: { org_name: $("#u-org").value.trim() },
+      ui: { org_name: $("#u-org").value.trim(), system_name: $("#u-system").value.trim(),
+            copyright: $("#u-copyright").value.trim(), notice: $("#u-notice").value.trim() },
     };
     try {
       const r = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -1754,7 +1771,7 @@ async function renderUsers(v) {
   v.innerHTML = `
   <div class="roster-cards">
     <div class="roster-card"><h4>账号总数</h4><div class="n">${rows.length}</div>
-      <div class="d">系统管理员 ${rows.filter(r => r.role === "admin").length} · 操作员 ${rows.filter(r => r.role === "operator").length} · 信息员 ${rows.filter(r => r.role === "informant").length}</div></div>
+      <div class="d">系统管理员 ${rows.filter(r => r.role === "admin").length} · 督导中心 ${rows.filter(r => r.role === "supervisor").length} · 二级学院 ${rows.filter(r => r.role === "college").length} · 信息员 ${rows.filter(r => r.role === "informant").length}</div></div>
     <div class="roster-card"><h4>批量导入</h4><div class="d" style="margin-top:8px">按模板填账号、姓名、角色，一次导入全校账号；新账号初始密码与账号相同。</div>
       <div class="row mt12"><a class="btn sm" href="/api/users/template.xlsx">下载模板</a>
         <button class="btn sm primary" id="u-import">导入账号</button></div></div>
@@ -1768,7 +1785,9 @@ async function renderUsers(v) {
         <div class="field"><label>账号（学号/工号）*</label><input class="input" id="u-username"></div>
         <div class="field"><label>姓名 *</label><input class="input" id="u-name"></div>
         <div class="field"><label>角色 *</label><select class="input" id="u-role">${Object.entries(roles).map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join("")}</select></div>
-        <div class="field"><label>所属学院</label><input class="input" id="u-college"></div>
+        <div class="field"><label>所属学院（学院账号必填）</label>
+          <input class="input" id="u-college" list="u-college-list" placeholder="如：文学院">
+          <datalist id="u-college-list"></datalist></div>
       </div>
       <div class="grid g4 mt12">
         <div class="field"><label>手机号</label><input class="input" id="u-phone"></div>
@@ -1794,6 +1813,9 @@ async function renderUsers(v) {
     </table></div>
   </div>
   <input type="file" id="u-file" accept=".xlsx,.xls" hidden>`;
+
+  const dl = $("#u-college-list");
+  if (dl) dl.innerHTML = ((S.sum && S.sum.colleges) || []).map(c => `<option value="${esc(c.college)}">`).join("");
 
   $("#u-save").addEventListener("click", async () => {
     const body = { username: $("#u-username").value.trim(), name: $("#u-name").value.trim(),

@@ -304,3 +304,7 @@ table.data tfoot td{padding:10px 12px;font-weight:600;background:#f7f9fc;border-
 .combo-item:hover,.combo-item.on{background:#eef4fb;color:var(--navy,#1F4E79)}
 .combo-item .sub{color:#8a99a8;font-size:12px;margin-left:6px}
 .combo-empty{padding:8px 11px;font-size:12px;color:#8a99a8;background:#fafcfe}
+
+/* 角色徽章：督导中心 / 二级学院 */
+.badge.role-supervisor{background:#e8f0f8;color:#1F4E79}
+.badge.role-college{background:#eef4ec;color:#3f6b3f}
