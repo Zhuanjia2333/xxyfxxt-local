@@ -71,7 +71,7 @@ def _guard():
         # 站长：只读本院数据 + 本人在「报送」页提交，不能进管理类接口
         if path.startswith(("/api/users", "/api/informants", "/api/stations", "/api/roster",
                             "/api/teachers", "/api/teaching", "/api/classes", "/api/feedback",
-                            "/api/rules", "/api/recalc", "/api/settings", "/api/chat", "/api/certificates")):
+                            "/api/recalc", "/api/settings", "/api/chat", "/api/certificates")):
             return jsonify({"error": "站长账号没有该操作权限", "code": "forbidden"}), 403
         if path.startswith("/api/batches") and request.method != "GET":
             return jsonify({"error": "站长账号为只读权限", "code": "forbidden"}), 403
@@ -94,7 +94,8 @@ def _guard():
             return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
         if role == "college" and path.startswith("/api/informants") and request.method == "DELETE":
             return jsonify({"error": "删除信息员仅督导中心或系统管理员可操作", "code": "forbidden"}), 403
-    if path.startswith(RULES_ZONE) and role not in ("admin", "supervisor"):
+    if path.startswith(RULES_ZONE) and role not in ("admin", "supervisor") \
+            and not (path == "/api/rules" and request.method == "GET"):
         return jsonify({"error": "规则配置仅督导中心与系统管理员可操作", "code": "forbidden"}), 403
     if path.startswith(SETTINGS_ZONE) and role != "admin":
         return jsonify({"error": "系统设置仅系统管理员可操作", "code": "forbidden"}), 403
@@ -369,7 +370,8 @@ def index():
     ui = cfg["ui"]
     return render_template("index.html", org=ui.get("org_name", "教育督导中心"),
                            system_name=ui.get("system_name", "教育督导中心信息员评教分析平台"),
-                           copyright=ui.get("copyright", ""), notice=ui.get("notice", ""))
+                           copyright=ui.get("copyright", ""), notice=ui.get("notice", ""),
+                           icp=ui.get("icp", ""), tech=ui.get("tech", ""))
 
 
 @app.get("/login")
@@ -380,7 +382,8 @@ def login_page():
     ui = cfg["ui"]
     return render_template("login.html", org=ui.get("org_name", "教育督导中心"),
                            system_name=ui.get("system_name", "教育督导中心信息员评教分析平台"),
-                           copyright=ui.get("copyright", ""), notice=ui.get("notice", ""))
+                           copyright=ui.get("copyright", ""), notice=ui.get("notice", ""),
+                           icp=ui.get("icp", ""), tech=ui.get("tech", ""))
 
 
 # ------------------------------------------------------------------ 认证
@@ -1333,25 +1336,29 @@ def import_stations():
 @app.get("/api/notices")
 def list_notices():
     role = g.user["role"]
-    mycol = _my_college()
+    mycol = _my_college() or ""
     rows = store.list_notices()
     out = []
     for n in rows:
         aud = (n.get("audience") or "all")
-        college = (n.get("from_college") or "")
-        if role == "admin":
+        tgt = (n.get("target_college") or "")
+        owner = (n.get("from_college") or "")
+        ok = False
+        if role in ("admin", "supervisor"):
+            ok = True
+        elif role == "college":
+            ok = (aud == "all") or (aud == "college" and (not tgt or tgt == mycol)) \
+                or (bool(mycol) and owner == mycol)
+        elif role in ("informant", "station"):
+            if aud == "all":
+                ok = True
+            elif aud == role:
+                ok = (not tgt) or (tgt == mycol)
+        if ok:
             out.append(n)
-        elif role == "supervisor":
-            out.append(n)
-        elif role in ("college", "station"):
-            if aud in ("all", "college") or college == mycol:
-                out.append(n)
-            elif aud == "informant" and college == mycol:
-                out.append(n)
-        else:  # informant
-            if aud == "all" or (aud == "informant" and college == mycol):
-                out.append(n)
-    return jsonify({"rows": out, "can_post": role in ("admin", "supervisor", "college")})
+    return jsonify({"rows": out, "can_post": role in ("admin", "supervisor", "college"),
+                    "urgent_count": sum(1 for n in out if n.get("urgent")),
+                    "colleges": sorted(set(engine.COLLEGE_MAP.values()))})
 
 
 @app.post("/api/notices")
@@ -1366,14 +1373,21 @@ def create_notice():
         return jsonify({"error": "标题与正文必填"}), 400
     aud = str(d.get("audience") or "").strip()
     allowed = {"admin": ("all", "college", "informant", "station"),
-               "supervisor": ("college", "informant", "station", "all"),
+               "supervisor": ("all", "college", "informant", "station"),
                "college": ("informant", "station")}[role]
     if aud not in allowed:
         return jsonify({"error": "发布对象不在权限范围内"}), 403
     mycol = g.user.get("college") or ""
-    if role == "college" and not mycol:
-        return jsonify({"error": "学院账号未绑定学院"}), 400
-    nid = store.add_notice(title, body, role, g.user.get("name") or "", mycol, aud)
+    if role == "college":
+        if not mycol:
+            return jsonify({"error": "学院账号未绑定学院"}), 400
+        target = mycol                     # 学院只能发给本院
+    else:
+        target = str(d.get("target_college") or "").strip()
+        if target and target not in set(engine.COLLEGE_MAP.values()):
+            return jsonify({"error": "指定的二级学院不存在"}), 400
+    nid = store.add_notice(title, body, role, g.user.get("name") or "", mycol, aud,
+                           urgent=1 if d.get("urgent") else 0, target_college=target)
     return jsonify({"ok": True, "id": nid})
 
 
@@ -1396,6 +1410,53 @@ def remove_notice(nid):
 
 
 # ------------------------------------------------------------------ 优秀信息员奖状
+CERT_STYLE_KEYS = ("title", "subtitle", "issuer", "accent", "frame", "title_size", "body_size",
+                   "border", "seal_text", "show_seal", "show_score", "date_text")
+
+
+def _cert_style():
+    st = dict(ai.DEFAULT_CONFIG["ui"]["cert_style"])
+    st.update((ai.load_config().get("ui") or {}).get("cert_style") or {})
+    return st
+
+
+@app.get("/api/cert-style")
+def get_cert_style():
+    if g.user["role"] not in ("admin", "supervisor"):
+        return jsonify({"error": "奖状样式仅督导中心与系统管理员可设置"}), 403
+    return jsonify({"style": _cert_style()})
+
+
+@app.post("/api/cert-style")
+def save_cert_style():
+    if g.user["role"] not in ("admin", "supervisor"):
+        return jsonify({"error": "奖状样式仅督导中心与系统管理员可设置"}), 403
+    d = request.get_json(force=True) or {}
+    inc = d.get("style") or {}
+    st = _cert_style()
+    for k in CERT_STYLE_KEYS:
+        if k in inc:
+            st[k] = inc[k]
+    for k in ("title", "subtitle", "issuer", "seal_text", "date_text"):
+        st[k] = str(st.get(k) or "")[:80]
+    for k in ("accent", "frame"):
+        v = str(st.get(k) or "").strip()
+        st[k] = v if v.startswith("#") and len(v) in (4, 7) else "#1F4E79"
+    for k, lo, hi, dv in (("title_size", 18, 72, 44), ("body_size", 10, 22, 14)):
+        try:
+            st[k] = max(lo, min(hi, int(float(st.get(k) or dv))))
+        except Exception:  # noqa: BLE001
+            st[k] = dv
+    if st.get("border") not in ("double", "solid", "dashed", "none"):
+        st["border"] = "double"
+    st["show_seal"] = 1 if st.get("show_seal") in (1, "1", True, "true", "on") else 0
+    st["show_score"] = 1 if st.get("show_score") in (1, "1", True, "true", "on") else 0
+    cfg = ai.load_config()
+    cfg.setdefault("ui", {})["cert_style"] = st
+    ai.save_config(cfg)
+    return jsonify({"ok": True, "style": st})
+
+
 @app.get("/api/certificates")
 def certificates():
     role = g.user["role"]
@@ -1403,60 +1464,84 @@ def certificates():
         return jsonify({"error": "奖状打印仅督导中心与系统管理员可操作"}), 403
     bid = request.args.get("batch") or request.args.get("bid") or ""
     sids = [s for s in (request.args.get("sids") or "").split(",") if s.strip()]
+    preview = request.args.get("preview") in ("1", "true", "yes")
+    st = _cert_style()
     res = _college_view(_scope_res(int(bid))) if str(bid).isdigit() else None
     if not res:
         return jsonify({"error": "请先选择批次"}), 400
     gdf = res["informants"]
-    pick = gdf[gdf["信息员学号"].astype(str).isin(sids)] if sids else gdf[gdf["level"] == "优秀"]
     term = (res.get("meta") or {}).get("term") or (res.get("metrics") or {}).get("term") or ""
     rows = []
-    for _, r in pick.iterrows():
-        rows.append({"name": r["信息员姓名"], "sid": r["信息员学号"], "college": r.college,
-                     "score": round(float(r["score_total"]), 1), "level": r["level"]})
-    return Response(_cert_html(rows, term), mimetype="text/html")
+    if preview:
+        rows = [{"name": "张同学", "sid": "2025000001", "college": "文旅学院", "score": 93.0}]
+    else:
+        pick = gdf[gdf["信息员学号"].astype(str).isin(sids)] if sids else gdf[gdf["level"] == "优秀"]
+        for _, r in pick.iterrows():
+            rows.append({"name": r["信息员姓名"], "sid": r["信息员学号"], "college": r.college,
+                         "score": round(float(r["score_total"]), 1), "level": r["level"]})
+    return Response(_cert_html(rows, term, st), mimetype="text/html")
 
 
-def _cert_html(rows, term):
+def _cert_html(rows, term, style=None):
     import html as _h
+    st = style or _cert_style()
+    title = _h.escape(str(st.get("title") or "优秀学生信息员"))
+    subtitle = _h.escape(str(st.get("subtitle") or "荣 誉 证 书"))
+    issuer = _h.escape(str(st.get("issuer") or ""))
+    accent = st.get("accent") or "#8a1f1f"
+    frame = st.get("frame") or "#1F4E79"
+    tsize = int(st.get("title_size") or 44)
+    bsize = int(st.get("body_size") or 14)
+    border_css = {"double": f"3px double {frame}", "solid": f"2px solid {frame}",
+                  "dashed": f"2px dashed {frame}", "none": "none"}.get(st.get("border") or "double",
+                                                                     f"3px double {frame}")
+    seal_html = ""
+    if int(st.get("show_seal") or 0):
+        seal_html = (f'<div class="seal">{_h.escape(str(st.get("seal_text") or "（盖章）"))}</div>')
+    date_text = _h.escape(str(st.get("date_text") or "")) or time.strftime('%Y年%m月%d日')
     cards = []
-    for i, r in enumerate(rows):
+    for r in rows:
+        score_html = ""
+        if int(st.get("show_score") or 0):
+            score_html = f'<p class="cert-score">综合得分 {r["score"]} 分</p>'
         cards.append(f"""
 <section class="cert">
   <div class="cert-in">
-    <div class="cert-no">泸州职业技术学院 · 教育督导中心</div>
-    <h1>优秀学生信息员</h1>
-    <div class="cert-sub">荣 誉 证 书</div>
+    <div class="cert-no">{issuer}</div>
+    <h1>{title}</h1>
+    <div class="cert-sub">{subtitle}</div>
     <div class="cert-body">
       <p><b>{_h.escape(str(r['name']))}</b>（学号 {_h.escape(str(r['sid']))}，{_h.escape(str(r['college']))}）：</p>
       <p>在 {_h.escape(term or '本学年')} 学生信息员随堂评教工作中，认真履职、反馈质量突出，
       经教育督导中心评定，授予“优秀学生信息员”称号，特发此证。</p>
-      <p class="cert-score">综合得分 {r['score']} 分</p>
+      {score_html}
     </div>
     <div class="cert-foot">
-      <div class="seal">教育督导中心<br>（盖章）</div>
-      <div class="date">{time.strftime('%Y年%m月%d日')}</div>
+      {seal_html}
+      <div class="date">{date_text}</div>
     </div>
   </div>
 </section>""")
     if not cards:
         cards.append('<section class="cert"><div class="cert-in"><p>当前范围内没有优秀信息员，请先在「信息员考核」确认名额。</p></div></section>')
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>优秀学生信息员荣誉证书</title>
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>{title}</title>
 <style>
 @page{{size:A4 landscape;margin:0}}
 *{{box-sizing:border-box}}
 body{{margin:0;font-family:"Microsoft YaHei","PingFang SC",serif;background:#f5f6f8}}
 .cert{{width:297mm;height:210mm;padding:12mm;page-break-after:always;background:#fff;margin:0 auto}}
-.cert-in{{height:100%;border:3px double #1F4E79;padding:14mm 20mm;position:relative;background:
+.cert-in{{height:100%;border:{border_css};padding:14mm 20mm;position:relative;background:
 radial-gradient(circle at 50% 42%, #ffffff 0%, #fbfcfe 60%, #f3f7fb 100%)}}
 .cert-no{{font-size:11pt;color:#7a8899;letter-spacing:2px}}
-h1{{text-align:center;font-size:44pt;color:#8a1f1f;letter-spacing:14px;margin:8mm 0 2mm;font-family:"STKaiti","KaiTi",serif}}
-.cert-sub{{text-align:center;font-size:16pt;color:#1F4E79;letter-spacing:8px;margin-bottom:10mm}}
-.cert-body{{font-size:14pt;line-height:2.1;color:#22364a;text-indent:2em}}
-.cert-body b{{font-size:17pt;color:#102a42;border-bottom:1px solid #999;padding:0 6px}}
+h1{{text-align:center;font-size:{tsize}pt;color:{accent};letter-spacing:14px;margin:8mm 0 2mm;font-family:"STKaiti","KaiTi",serif}}
+.cert-sub{{text-align:center;font-size:16pt;color:{frame};letter-spacing:8px;margin-bottom:10mm}}
+.cert-body{{font-size:{bsize}pt;line-height:2.1;color:#22364a;text-indent:2em}}
+.cert-body b{{font-size:{bsize + 3}pt;color:#102a42;border-bottom:1px solid #999;padding:0 6px}}
 .cert-score{{text-align:right;color:#7a8899;font-size:12pt;text-indent:0}}
 .cert-foot{{position:absolute;left:20mm;right:20mm;bottom:16mm;display:flex;justify-content:flex-end;align-items:flex-end;gap:30mm}}
-.seal{{width:38mm;height:38mm;border:2px solid #b23a3a;border-radius:50%;color:#b23a3a;
-display:flex;align-items:center;justify-content:center;text-align:center;font-size:9.5pt;line-height:1.5;transform:rotate(-12deg)}}
+.seal{{width:42mm;height:42mm;border:2px solid #b23a3a;border-radius:50%;color:#b23a3a;
+display:flex;align-items:center;justify-content:center;text-align:center;font-size:9pt;line-height:1.4;
+transform:rotate(-12deg);padding:3mm;white-space:nowrap}}
 .date{{font-size:12pt;color:#22364a}}
 @media print{{body{{background:#fff}} .cert{{margin:0}}}}
 </style></head><body>{''.join(cards)}

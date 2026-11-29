@@ -20,6 +20,9 @@
       </div>
     </div>
     <nav class="nav">
+      <a href="#notices" data-page="notices" data-roles="admin,supervisor,college,informant,station" class="notice-entry">
+        <svg viewBox="0 0 24 24"><path d="M4 10v4h3l6 4V6L7 10z"/><path d="M16 9a4 4 0 010 6"/></svg>
+        公告<span class="dot" id="notice-count">0</span></a>
       <div class="group" data-roles="admin,supervisor,college,station">分析视图</div>
       <a href="#overview" data-page="overview" data-roles="admin,supervisor,college,station" class="active">
         <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -42,7 +45,7 @@
         报表导出</a>
       <a href="#files" data-page="files" data-roles="admin,supervisor,college,station">
         <svg viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v10H4z"/><path d="M4 7V5h6l2 2"/></svg>
-        文件中心</a>
+        执行规则</a>
       <a href="#certs" data-page="certs" data-roles="admin,supervisor">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="5"/><path d="M9 13.5L8 21l4-2 4 2-1-7.5"/></svg>
         奖状颁发</a>
@@ -56,10 +59,6 @@
       <a href="#submit" data-page="submit" data-roles="informant,station">
         <svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M6 16l9-9 3 3-9 9H6z"/></svg>
         继续评教</a>
-      <div class="group" data-roles="admin,supervisor,college,informant,station">通知</div>
-      <a href="#notices" data-page="notices" data-roles="admin,supervisor,college,informant,station">
-        <svg viewBox="0 0 24 24"><path d="M4 10v4h3l6 4V6L7 10z"/><path d="M16 9a4 4 0 010 6"/></svg>
-        公告</a>
       <div class="group" data-roles="admin,supervisor,college">数据与配置</div>
       <a href="#import" data-page="import" data-roles="admin,supervisor">
         <svg viewBox="0 0 24 24"><path d="M12 21V10m0 0l-4 4m4-4l4 4"/><path d="M4 8V4h16v4"/></svg>
@@ -78,7 +77,9 @@
         设置</a>
     </nav>
     <div class="side-foot">
-      {{ copyright or "数据存放于本单位服务器" }}
+      <div>{{ copyright or "数据存放于本单位服务器" }}</div>
+      {% if icp %}<div class="icp">{{ icp }}</div>{% endif %}
+      {% if tech %}<div class="icp">{{ tech }}</div>{% endif %}
     </div>
   </aside>
 

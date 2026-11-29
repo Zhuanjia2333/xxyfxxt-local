@@ -62,7 +62,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS notices(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT, body TEXT, from_role TEXT, from_name TEXT, from_college TEXT,
-            audience TEXT, created_at TEXT);
+            audience TEXT, created_at TEXT,
+            urgent INTEGER DEFAULT 0, target_college TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS teaching(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             tid TEXT, teacher TEXT, course TEXT, class_name TEXT, term TEXT,
@@ -83,6 +84,14 @@ def init_db():
         cols = {r["name"] for r in c.execute("PRAGMA table_info(feedback)").fetchall()}
         if "class_place" not in cols:
             c.execute("ALTER TABLE feedback ADD COLUMN class_place TEXT")
+        ncols = {r["name"] for r in c.execute("PRAGMA table_info(notices)").fetchall()}
+        if "urgent" not in ncols:
+            c.execute("ALTER TABLE notices ADD COLUMN urgent INTEGER DEFAULT 0")
+        if "target_college" not in ncols:
+            c.execute("ALTER TABLE notices ADD COLUMN target_college TEXT DEFAULT ''")
+        # 老数据：学院发布的公告，范围收敛为本院
+        c.execute("UPDATE notices SET target_college=from_college WHERE (target_college IS NULL OR target_college='')"
+                  " AND from_role='college' AND from_college IS NOT NULL AND from_college<>''")
         # 老库角色迁移：原“操作员(operator)”并入督导中心
         c.execute("UPDATE users SET role='supervisor' WHERE role='operator'")
 
@@ -323,18 +332,20 @@ def delete_station(tid):
 
 
 # ---------------------------------------------------------------- 公告
-def add_notice(title, body, from_role, from_name, from_college, audience):
+def add_notice(title, body, from_role, from_name, from_college, audience,
+               urgent=0, target_college=""):
     with conn() as c:
-        cur = c.execute("INSERT INTO notices(title,body,from_role,from_name,from_college,audience,created_at)"
-                        " VALUES(?,?,?,?,?,?,?)",
+        cur = c.execute("INSERT INTO notices(title,body,from_role,from_name,from_college,audience,"
+                        "created_at,urgent,target_college) VALUES(?,?,?,?,?,?,?,?,?)",
                         (title, body, from_role, from_name, from_college, audience,
-                         time.strftime("%Y-%m-%d %H:%M:%S")))
+                         time.strftime("%Y-%m-%d %H:%M:%S"), 1 if urgent else 0,
+                         target_college or ""))
         return cur.lastrowid
 
 
 def list_notices(limit=200):
     with conn() as c:
-        rows = c.execute("SELECT * FROM notices ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        rows = c.execute("SELECT * FROM notices ORDER BY urgent DESC, id DESC LIMIT ?", (limit,)).fetchall()
     return [dict(r) for r in rows]
 
 

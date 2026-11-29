@@ -14,7 +14,7 @@ const PAGES = {
   informants: ["信息员考核", "六维赋分与院内排名", "admin,supervisor"],
   exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college,station"],
   export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college,station"],
-  files: ["文件中心", "源文件、台账与报告调阅", "admin,supervisor,college,station"],
+  files: ["执行规则", "本期判定与考核口径", "admin,supervisor,college,station"],
   certs: ["奖状颁发", "优秀信息员荣誉证书打印", "admin,supervisor"],
   notices: ["公告", "上级发布的通知与工作安排", "admin,supervisor,college,station,informant"],
   chat: ["数据问答", "本期数据与制度口径", "admin,supervisor"],
@@ -28,7 +28,7 @@ const PAGES = {
 
 const S = {
   state: { batches: [], settings: null, org: "" },
-  batch: null, sum: null,
+  batch: null, sum: null, notices: [],
   me: null,
   rec: { page: 1, size: 20, valid: "", college: "", reason: "", q: "", data: null },
   chat: { loaded: false, sending: false },
@@ -124,6 +124,7 @@ async function boot() {
   const me = await api("/api/auth/me");
   S.me = me.user;
   applyRoleChrome();
+  await loadNoticeBadge();
   const staff = S.me.role !== "informant";
   if (staff) {
     S.state = await api("/api/state");
@@ -268,6 +269,9 @@ async function setBatch(id, rerender = true) {
   if (rerender) await render();
 }
 function bindGlobal() {
+  document.addEventListener("click", e => {
+    if (e.target.closest("#ov-ticker")) { location.hash = "#notices"; }
+  });
   $("#batch-select").addEventListener("change", async e => {
     if (!e.target.value) return;
     try { await setBatch(e.target.value); toast("已切换批次"); } catch (err) { toast(err.message, true); }
@@ -396,7 +400,7 @@ function renderOverview(v) {
     { l: "同课程重复同一文本", v: `${int(m.self_dup)} 条`, d: "同一信息员对同课重复提交", s: "warn" },
   ];
   const sl = scopeLabel();
-  v.innerHTML = `${scopeBanner}
+  v.innerHTML = `${tickerHtml()}${scopeBanner}
   ${sl ? `<div class="scope-note">统计范围：<b>${esc(sl)}</b>${m.date_from ? `　提交时间 ${esc(m.date_from)} 至 ${esc(m.date_to)}` : ""}　共 ${int(m.records)} 条反馈、${int(m.informants)} 名信息员</div>` : ""}
   <div class="kpis">
     <div class="kpi"><div class="lab">${sl ? "统计范围内" : "本期"}反馈总量</div><div class="val">${int(m.records)}<small>条</small></div>
@@ -1068,100 +1072,204 @@ function mdToHtml(md) {
 }
 
 /* ---------------------------------------------------------------- 公告 */
-const AUD_LABEL = { all: "全校", college: "二级学院", informant: "学生信息员", station: "站长" };
+const AUD_LABEL = { all: "全校", college: "二级学院账号", informant: "学生信息员", station: "站长" };
+function audText(n) {
+  const a = n.audience || "all";
+  if (a === "all") return "全校";
+  return `${AUD_LABEL[a] || a}${n.target_college ? " · " + n.target_college : " · 全部"}`;
+}
+
+async function loadNoticeBadge() {
+  try {
+    const d = await api("/api/notices");
+    S.notices = d.rows || [];
+    const el = $("#notice-count");
+    if (el) { el.textContent = S.notices.length; el.style.display = S.notices.length ? "" : "none"; }
+  } catch (e) { /* 公告不影响主流程 */ }
+}
+
+function tickerHtml() {
+  const rows = (S.notices || []).slice(0, 6);
+  if (!rows.length) return "";
+  const one = rows.map(n => `<span class="tick${n.urgent ? " urgent" : ""}">${n.urgent ? '<b>加急</b>' : ""}${esc(n.title)}</span>`).join('<i class="tick-sep"></i>');
+  return `<div class="ticker" id="ov-ticker" title="点击查看全部公告">
+    <span class="t-label">公告</span>
+    <div class="t-view"><div class="t-run">${one}<i class="tick-sep"></i>${one}</div></div>
+    <span class="t-more">全部 ›</span></div>`;
+}
+
 async function renderNotices(v) {
   const d = await api("/api/notices");
   const rows = d.rows || [];
+  S.notices = rows;
   const role = (S.me || {}).role || "";
-  const audienceOpts = role === "admin" ? ["all", "college", "informant", "station"]
-    : role === "supervisor" ? ["college", "informant", "station", "all"]
-    : ["informant", "station"];
+  const audienceOpts = role === "college" ? ["informant", "station"] : ["all", "college", "informant", "station"];
+  const colleges = d.colleges || [];
   const canPost = d.can_post;
   v.innerHTML = `
   <div class="card">
-    <div class="card-h"><h3>公告</h3><div class="desc">上级向下级发布；学院只能发给本院信息员与站长</div></div>
+    <div class="card-h"><h3>公告</h3><div class="desc">按“上级→下级”发布；加急公告在概览顶部优先滚动</div></div>
     <div class="card-pad">
       ${canPost ? `
-      <div class="grid g2">
-        <div class="field"><label>标题 *</label><input class="input" id="n-title" placeholder="如：关于开展本学期第二次随堂评教的通知"></div>
-        <div class="field"><label>发布对象 *</label><select class="input" id="n-aud">${audienceOpts.map(a => `<option value="${a}">${AUD_LABEL[a]}</option>`).join("")}</select></div>
+      <div class="field"><label>标题 *</label><input class="input" id="n-title" placeholder="如：关于开展本学期第二次随堂评教的通知"></div>
+      <div class="row mt12" style="align-items:flex-end;gap:14px">
+        <div class="field" style="flex:1;min-width:220px"><label>发布对象 *</label><select class="input" id="n-aud">${audienceOpts.map(a => `<option value="${a}">${AUD_LABEL[a]}</option>`).join("")}</select></div>
+        <div class="field" id="n-target-wrap" style="flex:1;min-width:220px"><label>发送范围</label>
+          <select class="input" id="n-target"><option value="">全部（全校范围）</option>${colleges.map(c => `<option value="${esc(c)}">仅 ${esc(c)}</option>`).join("")}</select></div>
+        <label class="check" style="height:38px;margin-bottom:1px"><input type="checkbox" id="n-urgent"> 加急公告（置顶滚动显示）</label>
       </div>
+      ${role === "college" ? `<div class="hint mt8">学院账号只能发本学院：信息员或站长。</div>` : ""}
       <div class="field mt12"><label>正文 *</label><textarea class="input" id="n-body" rows="4" placeholder="写清时间、对象、要求与联系人"></textarea></div>
       <div class="row mt12"><button class="btn primary" id="n-post">发布公告</button>
-        <span class="small muted">发布后下级账号在「公告」页与登录后首页可见</span></div>` :
+        <span class="small muted">发布后下级账号在「公告」页与概览顶部可见</span></div>` :
       `<div class="small muted">公告由督导中心、二级学院或系统管理员发布，这里可以查阅与本账号相关的通知。</div>`}
     </div>
   </div>
   <div class="card mt18">
-    <div class="card-h"><h3>公告列表</h3><div class="desc">共 ${rows.length} 条</div></div>
+    <div class="card-h"><h3>公告列表</h3><div class="desc">共 ${rows.length} 条${d.urgent_count ? ` · 加急 ${d.urgent_count} 条` : ""}</div></div>
     <div class="card-pad" id="n-list"></div>
   </div>`;
   $("#n-list").innerHTML = rows.length ? rows.map(n => `
-    <div class="notice-item">
+    <div class="notice-item${n.urgent ? " urgent" : ""}">
       <div class="row between" style="align-items:flex-start;gap:12px">
         <div style="min-width:0">
-          <div style="font-weight:600;color:var(--navy);font-size:14.5px">${esc(n.title)}</div>
+          <div style="font-weight:600;color:var(--navy);font-size:14.5px">
+            ${n.urgent ? '<span class="badge bad" style="margin-right:8px">加急</span>' : ""}${esc(n.title)}</div>
           <div class="small muted mt8">${esc(n.from_name || "")}${(() => { const lb = ({admin:"系统管理员",supervisor:"督导中心",college:"二级学院"})[n.from_role] || n.from_role; return (n.from_name && n.from_name === lb) || n.from_role === "college" ? "" : "（" + esc(lb) + "）"; })()} · ${esc(n.created_at)}</div>
         </div>
-        <div class="row" style="gap:8px;align-items:center">
-          <span class="badge plain">${esc(AUD_LABEL[n.audience] || n.audience)}</span>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="badge plain">${esc(audText(n))}</span>
           ${(role === "admin" || role === "supervisor" || (role === "college" && n.from_role === "college" && n.from_college === (S.me.college || ""))) ? `<button class="btn sm danger" data-ndel="${n.id}">删除</button>` : ""}
         </div>
       </div>
       <div class="mt12" style="white-space:pre-wrap;line-height:1.9;font-size:13.5px;color:var(--ink-2)">${esc(n.body)}</div>
     </div>`).join("") : `<div class="muted" style="text-align:center;padding:28px">暂无公告</div>`;
 
+  const audSel = $("#n-aud"), scopeRow = $("#n-target-wrap");
+  if (audSel && scopeRow) {
+    const sync = () => { scopeRow.style.display = audSel.value === "all" ? "none" : ""; };
+    audSel.addEventListener("change", sync); sync();
+  }
   const post = $("#n-post");
   if (post) post.addEventListener("click", async () => {
-    const body = { title: $("#n-title").value.trim(), body: $("#n-body").value.trim(), audience: $("#n-aud").value };
+    const body = { title: $("#n-title").value.trim(), body: $("#n-body").value.trim(),
+      audience: $("#n-aud").value, urgent: $("#n-urgent") && $("#n-urgent").checked ? 1 : 0,
+      target_college: $("#n-target") ? $("#n-target").value : "" };
     if (!body.title || !body.body) return toast("标题与正文都要填", true);
     try {
       await api("/api/notices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       toast("公告已发布");
+      await loadNoticeBadge();
       await renderNotices(v);
     } catch (e) { toast(e.message, true); }
   });
   $$("[data-ndel]", v).forEach(b => b.addEventListener("click", async () => {
     if (!confirm("确认删除这条公告？")) return;
-    try { await api(`/api/notices/${b.dataset.ndel}`, { method: "DELETE" }); toast("已删除"); await renderNotices(v); }
+    try { await api(`/api/notices/${b.dataset.ndel}`, { method: "DELETE" }); toast("已删除");
+      await loadNoticeBadge(); await renderNotices(v); }
     catch (e) { toast(e.message, true); }
   }));
 }
 
-/* ---------------------------------------------------------------- 文件中心 */
+/* ---------------------------------------------------------------- 执行规则 */
+const RULE_LABELS = {
+  judge: { min_chars: "有效字数下限", min_cats: "教学要素维度下限", dup_invalid: "整段相同判无效次数",
+    min_score: "质量分下限", role_invalid: "教师口吻判无效" },
+  quality: { len: "篇幅", cat: "要素维度", spec: "具体性", orig: "原创性", norm: "规范性" },
+  informant: { coverage: "覆盖", rate: "有效率", quality: "质量", orig: "原创", constr: "建设性", norm: "规范" },
+  college: { per_capita: "人均报送量", ontime: "按时提交率", batch: "突击填报", rate: "有效率",
+    invalid: "无效率", dup: "模板重复率", zero: "零有效人数" },
+};
+const COLLEGE_TARGET_LABELS = { per_capita: "人均报送量（条）", ontime: "按时提交率", batch: "突击填报比例",
+  rate: "有效率", invalid: "无效率", dup: "模板重复率" };
+
+function kvTable(obj, labels, extra = "") {
+  const ks = Object.keys(labels || {}).filter(k => k in obj)
+    .concat(Object.keys(obj).filter(k => !(k in (labels || {}))));
+  return `<table class="data"><thead><tr><th>项目</th><th class="num">执行值</th>${extra}</tr></thead><tbody>
+    ${ks.map(k => { const v = obj[k]; return `<tr><td>${esc((labels || {})[k] || k)}</td><td class="num">${typeof v === "number" ? (Number.isInteger(v) ? v : v.toFixed(3)) : esc(String(v))}</td></tr>`; }).join("")}
+  </tbody></table>`;
+}
+
 async function renderFiles(v) {
-  const batches = S.state.batches || [];
+  const d = await api("/api/rules");
+  const r = d.rules || {};
+  const j = r.judge || {}, q = r.quality || {}, iw = r.informant || {}, cw = r.college || {};
+  const gw = q.weights || {}, iww = iw.weights || {}, cww = cw.weights || {};
+  const grade = q.grade || {}, igr = { 优秀: iw.excellent || {}, 良好: iw.good, 合格: iw.pass };
   v.innerHTML = `
   <div class="card">
-    <div class="card-h"><h3>文件调阅</h3><div class="desc">每个批次的原始上报文件、源数据与已生成的台账、报告都在这里调阅</div></div>
-    <div class="card-pad small muted">原始上报文件按批次原样保存，可随时下载复核；「源数据」为按当前统计范围与学院权限裁剪后的逐条明细；台账与报告为即时生成，不占存储。</div>
+    <div class="card-h"><h3>本期执行规则</h3><div class="desc">系统实际使用的判定与考核口径，随规则配置实时生效</div></div>
+    <div class="card-pad small muted" style="line-height:1.9">
+      下列参数为本期批次判定、信息员评定、学院考核的实际执行值。督导中心与系统管理员可在「规则配置」调整，调整后重新计算即按新口径执行；学院与站长可在此核对口径是否一致。
+    </div>
   </div>
+
+  <div class="grid g2 mt18">
+    <div class="card">
+      <div class="card-h"><h3>一、有效 / 无效判定</h3><div class="desc">任一硬性条件不满足即判无效</div></div>
+      <div class="card-pad">
+        ${kvTable({ "有效字数下限": j.min_chars + " 字", "教学要素维度下限": j.min_cats + " 类",
+          "整段相同判无效": "≥" + j.dup_invalid + " 次", "质量分下限": j.min_score + " 分",
+          "教师口吻直接判无效": j.role_invalid ? "是" : "否" }, {})}
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>二、单条反馈质量分</h3><div class="desc">五项加权，满分 100</div></div>
+      <div class="card-pad">
+        ${kvTable(gw, RULE_LABELS.quality)}
+        <div class="small muted mt12">等级线：A—优质 ≥ ${grade.A ?? "—"} 分；B—合格 ≥ ${grade.B ?? "—"} 分；C—基本合格 ≥ ${grade.C ?? "—"} 分；低于 C 判无效。</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid g2 mt18">
+    <div class="card">
+      <div class="card-h"><h3>三、学生信息员考核</h3><div class="desc">六维加权，满分 100</div></div>
+      <div class="card-pad">
+        ${kvTable(iww, RULE_LABELS.informant)}
+        <div class="small muted mt12">评优门槛：综合得分 ≥ ${(iw.excellent || {}).score ?? "—"} 分、有效率 ≥ ${(iw.excellent || {}).rate ?? "—"}%、有效条数 ≥ ${(iw.excellent || {}).valid ?? "—"} 条；良好 ≥ ${iw.good ?? "—"} 分、合格 ≥ ${iw.pass ?? "—"} 分。优秀名额按在册信息员 ${((iw.quota_rate || 0) * 100).toFixed(0)}% 测算。</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>四、二级学院考核</h3><div class="desc">可核验项＋暂缓项＋台账＋加分</div></div>
+      <div class="card-pad">
+        ${kvTable(cww, RULE_LABELS.college)}
+        <div class="small muted mt12">
+          目标值：${Object.entries(cw.targets || {}).map(([k, v]) => `${COLLEGE_TARGET_LABELS[k] || k} ${typeof v === "number" && v < 1 ? (v * 100).toFixed(0) + "%" : v}`).join("；")}。<br>
+          暂缓项：设备条件 ${(cw.suspended || {}).equip ?? "—"} 分、回复功能 ${(cw.suspended || {}).reply ?? "—"} 分；台账 ${(cw.ledger || {}).roster ?? 0}+${(cw.ledger || {}).training ?? 0}+${(cw.ledger || {}).closing ?? 0}+${(cw.ledger || {}).apply ?? 0} 分；加分上限 ${cw.bonus ?? "—"} 分。<br>
+          等次线：优秀 ≥ ${(cw.grade || {}).excellent ?? "—"}、良好 ≥ ${(cw.grade || {}).good ?? "—"}、合格 ≥ ${(cw.grade || {}).pass ?? "—"}、基本合格 ≥ ${(cw.grade || {}).basic ?? "—"}。
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="card mt18">
-    <div class="card-h"><h3>按批次调阅</h3><div class="desc">共 ${batches.length} 个批次</div></div>
-    <div class="card-pad" id="f-list"></div>
+    <div class="card-h"><h3>五、报表与输出口径</h3><div class="desc">导出与打印均按下列模板生成</div></div>
+    <div class="card-pad">
+      <div class="file-row"><div><div class="nm">完整分析台账</div><div class="ds">逐条判定、质量分、无效原因，用于复核与归档</div></div><span class="badge plain">完整版</span></div>
+      <div class="file-row"><div><div class="nm">简要汇总表</div><div class="ds">总体指标、学院对比、主要无效原因，用于汇报</div></div><span class="badge plain">简版</span></div>
+      <div class="file-row"><div><div class="nm">信息员履职表</div><div class="ds">六维得分、等级、排名，用于评优与约谈</div></div><span class="badge plain">信息员口径</span></div>
+      <div class="file-row"><div><div class="nm">明细核查表</div><div class="ds">逐条原文与判定依据，用于申诉核查</div></div><span class="badge plain">明细口径</span></div>
+      <div class="small muted mt12">分析报告按 Word 输出，可直接编辑；打印走浏览器打印对话框，可选打印机与份数。</div>
+    </div>
   </div>`;
-  $("#f-list").innerHTML = batches.length ? batches.map(b => `
-    <div class="file-row">
-      <div style="min-width:0">
-        <div style="font-weight:600;color:var(--navy)">${esc(b.name || "")}</div>
-        <div class="small muted mt8">${esc(b.term || "—")} · ${int(b.records)} 条 · 有效率 ${pct(b.rate)} · 导入于 ${esc(b.created_at)}</div>
-      </div>
-      <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-end">
-        <a class="btn sm" href="/api/batches/${b.id}/source-file">原始源文件</a>
-        <a class="btn sm" href="${scopedUrl(`/api/batches/${b.id}/export.xlsx?template=source`)}">源数据 .xlsx</a>
-        <a class="btn sm" href="${scopedUrl(`/api/batches/${b.id}/export.xlsx?template=full`)}">分析台账 .xlsx</a>
-        <a class="btn sm" href="${scopedUrl(`/api/batches/${b.id}/report?format=docx`)}">分析报告 .docx</a>
-        <a class="btn sm ghost" href="${scopedUrl(`/api/batches/${b.id}/report?format=print`)}" target="_blank">打印预览</a>
-      </div>
-    </div>`).join("") : `<div class="muted" style="text-align:center;padding:28px">还没有批次，先导入数据</div>`;
 }
 
 /* ---------------------------------------------------------------- 优秀信息员奖状 */
+const CERT_DEFAULT = {
+  title: "优秀学生信息员", subtitle: "荣 誉 证 书", issuer: "泸州职业技术学院 · 教育督导中心",
+  accent: "#8a1f1f", frame: "#1F4E79", title_size: 44, body_size: 14,
+  border: "double", seal_text: "教育督导中心（盖章）", show_seal: 1, show_score: 1, date_text: "",
+};
+
 async function renderCerts(v) {
   if (!S.batch) return renderEmpty(v);
   const g = (S.sum && S.sum.informants) || [];
   const best = g.filter(r => r.level === "优秀").slice().sort((a, b) => (b.score || 0) - (a.score || 0));
   const term = (S.sum && (S.sum.metrics.term || "")) || "";
+  let st = { ...CERT_DEFAULT };
+  try { st = { ...CERT_DEFAULT, ...((await api("/api/cert-style")).style || {}) }; } catch (e) { /* 忽略 */ }
   v.innerHTML = `
   <div class="card">
     <div class="card-h"><h3>优秀学生信息员荣誉证书</h3><div class="desc">A4 横向、一人一页，打开即调起打印</div></div>
@@ -1183,6 +1291,47 @@ async function renderCerts(v) {
         <span class="small muted">默认 A4 横向，一人一页；可在打印对话框里选择打印机与份数</span></div>`
       : `<div class="muted" style="padding:20px 0">当前范围内没有评为优秀的信息员，请先在「信息员考核」核对名额与得分。</div>`}
     </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>奖状样式</h3><div class="desc">改动后保存，再点“预览样本”查看实际效果；打印时按保存的样式生成</div></div>
+    <div class="card-pad">
+      <div class="grid g3">
+        <div class="field"><label>主标题</label><input class="input" id="cs-title" value="${esc(st.title)}"></div>
+        <div class="field"><label>副标题</label><input class="input" id="cs-sub" value="${esc(st.subtitle)}"></div>
+        <div class="field"><label>落款单位（左上）</label><input class="input" id="cs-issuer" value="${esc(st.issuer)}"></div>
+      </div>
+      <div class="grid g3 mt12">
+        <div class="field"><label>标题颜色</label><input class="input" type="color" id="cs-accent" value="${esc(st.accent)}" style="height:38px;padding:4px"></div>
+        <div class="field"><label>边框颜色</label><input class="input" type="color" id="cs-frame" value="${esc(st.frame)}" style="height:38px;padding:4px"></div>
+        <div class="field"><label>边框线型</label>
+          <select class="input" id="cs-border">
+            <option value="double" ${st.border === "double" ? "selected" : ""}>双线</option>
+            <option value="solid" ${st.border === "solid" ? "selected" : ""}>单实线</option>
+            <option value="dashed" ${st.border === "dashed" ? "selected" : ""}>虚线</option>
+            <option value="none" ${st.border === "none" ? "selected" : ""}>无边框</option>
+          </select></div>
+      </div>
+      <div class="grid g3 mt12">
+        <div class="field"><label>标题字号（pt）</label><input class="input" id="cs-tsize" type="number" min="18" max="72" value="${st.title_size}"></div>
+        <div class="field"><label>正文字号（pt）</label><input class="input" id="cs-bsize" type="number" min="10" max="22" value="${st.body_size}"></div>
+        <div class="field"><label>落款日期</label><input class="input" id="cs-date" value="${esc(st.date_text || "")}" placeholder="留空自动取打印当天"></div>
+      </div>
+      <div class="grid g2 mt12">
+        <div class="field"><label>印章文字</label><input class="input" id="cs-seal" value="${esc(st.seal_text)}"></div>
+        <div class="field"><label>显示项</label>
+          <div class="row" style="height:38px;gap:18px;align-items:center">
+            <label class="check"><input type="checkbox" id="cs-showseal" ${Number(st.show_seal) ? "checked" : ""}> 显示印章位</label>
+            <label class="check"><input type="checkbox" id="cs-showscore" ${Number(st.show_score) ? "checked" : ""}> 显示综合得分</label>
+          </div></div>
+      </div>
+      <div class="row mt18">
+        <button class="btn primary" id="cs-save">保存样式</button>
+        <button class="btn" id="cs-preview">预览样本</button>
+        <button class="btn ghost" id="cs-reset">恢复默认</button>
+        <span class="small muted" id="cs-msg"></span>
+      </div>
+    </div>
   </div>`;
   const all = $("#c-all");
   if (all) all.addEventListener("change", () => $$(".c-pick", v).forEach(x => x.checked = all.checked));
@@ -1192,6 +1341,29 @@ async function renderCerts(v) {
     const q = scopeQuery();
     const url = `/api/certificates?batch=${S.batch || 0}${sids.length ? "&sids=" + encodeURIComponent(sids.join(",")) : ""}${q ? "&" + q.slice(1) : ""}`;
     const w = window.open(url, "_blank");
+    if (!w) toast("浏览器拦截了弹出窗口，请允许后重试", true);
+  });
+
+  const readStyle = () => ({
+    title: $("#cs-title").value.trim(), subtitle: $("#cs-sub").value.trim(),
+    issuer: $("#cs-issuer").value.trim(), accent: $("#cs-accent").value,
+    frame: $("#cs-frame").value, border: $("#cs-border").value,
+    title_size: Number($("#cs-tsize").value || 44), body_size: Number($("#cs-bsize").value || 14),
+    date_text: $("#cs-date").value.trim(), seal_text: $("#cs-seal").value.trim(),
+    show_seal: $("#cs-showseal").checked ? 1 : 0, show_score: $("#cs-showscore").checked ? 1 : 0,
+  });
+  const save = async (style, okText) => {
+    try {
+      await api("/api/cert-style", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ style }) });
+      toast(okText || "样式已保存");
+      await renderCerts(v);
+    } catch (e) { toast(e.message, true); }
+  };
+  $("#cs-save").addEventListener("click", () => save(readStyle(), "样式已保存，可按此打印"));
+  $("#cs-reset").addEventListener("click", () => save({ ...CERT_DEFAULT }, "已恢复默认样式"));
+  $("#cs-preview").addEventListener("click", () => {
+    const w = window.open(`/api/certificates?batch=${S.batch || 0}&preview=1`, "_blank");
     if (!w) toast("浏览器拦截了弹出窗口，请允许后重试", true);
   });
 }
@@ -1318,6 +1490,10 @@ async function renderSettings(v) {
           <div class="field"><label>单位名称</label><input class="input" id="u-org" value="${esc(ui.org_name || "")}"></div>
           <div class="field"><label>版权说明（页脚）</label>
             <input class="input" id="u-copyright" value="${esc(ui.copyright || "")}" placeholder="如：© 2026 泸州职业技术学院 教育督导中心　版权所有"></div>
+          <div class="field"><label>备案号</label>
+            <input class="input" id="u-icp" value="${esc(ui.icp || "")}" placeholder="如：蜀ICP备2026XXXXXX号；未获批可先留空，获批后填入"></div>
+          <div class="field"><label>技术支持（页脚）</label>
+            <input class="input" id="u-tech" value="${esc(ui.tech || "")}" placeholder="技术支持：四川梵卓文化传媒有限责任公司　技术员：唐皓渝"></div>
           <div class="field"><label>登录页公告</label>
             <textarea class="input" id="u-notice" rows="3" placeholder="留空则不显示。可写使用说明、值班电话等。">${esc(ui.notice || "")}</textarea></div>
           <div class="hint">保存后刷新页面生效；空值表示不显示。判定阈值、优秀比例、考核分值在「规则配置」页调整。</div>
@@ -1380,7 +1556,8 @@ async function renderSettings(v) {
     const payload = {
       ai: { base_url: $("#s-base").value.trim(), api_key: $("#s-key").value.trim(), model: $("#s-model").value.trim(), temperature: Number($("#s-temp").value || 0.2) },
       ui: { org_name: $("#u-org").value.trim(), system_name: $("#u-system").value.trim(),
-            copyright: $("#u-copyright").value.trim(), notice: $("#u-notice").value.trim() },
+            copyright: $("#u-copyright").value.trim(), notice: $("#u-notice").value.trim(),
+            icp: $("#u-icp").value.trim(), tech: $("#u-tech").value.trim() },
     };
     try {
       const r = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });

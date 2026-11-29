@@ -324,3 +324,23 @@ table.data tfoot td{padding:10px 12px;font-weight:600;background:#f7f9fc;border-
 .file-row .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .cert-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;background:#fff}
 .cert-row .nm{font-size:13px}
+
+/* 公告滚动条 / 页脚备案 */
+.ticker{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);border-left:4px solid #b23a3a;border-radius:10px;padding:11px 14px;margin-bottom:16px;cursor:pointer;overflow:hidden;box-shadow:0 1px 2px rgba(16,42,66,.04)}
+.ticker .t-label{flex:0 0 auto;font-size:12px;font-weight:700;color:#fff;background:#b23a3a;border-radius:5px;padding:3px 9px;letter-spacing:1px}
+.ticker .t-view{flex:1;min-width:0;overflow:hidden;height:20px;position:relative}
+.ticker .t-run{display:inline-flex;align-items:center;gap:24px;white-space:nowrap;will-change:transform;animation:tscroll 42s linear infinite}
+.ticker:hover .t-run{animation-play-state:paused}
+@keyframes tscroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.ticker .tick{font-size:13.5px;color:#22364a}
+.ticker .tick.urgent{color:#9d2b25;font-weight:600}
+.ticker .tick b{display:inline-block;font-size:11px;background:#fbe9e7;color:#b23a3a;border-radius:4px;padding:1px 6px;margin-right:6px;font-weight:700}
+.ticker .tick-sep{width:4px;height:4px;background:#c3cfda;border-radius:50%;display:inline-block;flex:0 0 4px}
+.ticker .t-more{flex:0 0 auto;font-size:12px;color:var(--muted)}
+.side-foot .icp{font-size:11px;color:#8ea6bd;line-height:1.6;margin-top:4px}
+.notice-item.urgent{border-left:4px solid #b23a3a;background:#fffdfd}
+.nav .notice-entry{font-weight:600}
+
+.ticker .t-view{padding-right:8px;-webkit-mask-image:linear-gradient(90deg,#000 0,#000 82%,transparent 99%);mask-image:linear-gradient(90deg,#000 0,#000 82%,transparent 99%)}
+
+input[type=color]{height:32px;max-width:120px;padding:2px 3px;cursor:pointer}

@@ -24,7 +24,14 @@ DEFAULT_CONFIG = {
     },
     "rules": rules_mod.DEFAULT_RULES,
     "ui": {"org_name": "教育督导中心", "system_name": "教育督导中心信息员评教分析平台",
-           "copyright": "", "notice": "", "support": ""},
+           "copyright": "", "notice": "", "support": "",
+           "icp": "", "tech": "技术支持：四川梵卓文化传媒有限责任公司　技术员：唐皓渝",
+           "cert_style": {
+               "title": "优秀学生信息员", "subtitle": "荣 誉 证 书",
+               "issuer": "泸州职业技术学院 · 教育督导中心",
+               "accent": "#8a1f1f", "frame": "#1F4E79", "title_size": 44, "body_size": 14,
+               "border": "double", "seal_text": "教育督导中心（盖章）", "show_seal": 1,
+               "show_score": 1, "date_text": ""}},
 }
 
 
