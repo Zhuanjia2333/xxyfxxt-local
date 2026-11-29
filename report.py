@@ -120,8 +120,7 @@ def build_report(res: dict, ledger: dict | None = None) -> str:
                  f"与他人整段相同≥{j.get('dup_invalid', 3)} 次、质量分＜{j.get('min_score', 45)} 分）＋质量分五维"
                  f"（篇幅 {wq.get('len', 20)}、要素 {wq.get('cat', 30)}、具体性 {wq.get('spec', 25)}、原创性 {wq.get('orig', 15)}、规范性 {wq.get('norm', 10)}）。"
                  f"以上阈值与分值可在平台「规则配置」调整，本报告按当前参数生成。")
-    lines.append(f"2. 学院归属：以源表“学生信息员学院”为准；本批次源表填写 {m.get('college_provided', 0)} 条，"
-                 f"按学号识别 {m.get('college_fallback', 0)} 条。学院考核按信息员所属学院归集，不按任课教师单位归集。")
+    lines.append("2. 学院归属：以源表“学生信息员学院”为准。学院考核按信息员所属学院归集，不按任课教师单位归集。")
     lines.append("3. 班级数：按“一班一名信息员”暂按学号数计；英语、体育、数学等公共课合班时同一课堂可能有两名分属不同行政班的信息员，"
                  "学号第 5—6 位为专业班段而非行政班号，正式实施时以学院班级台账固定。")
     lines.append("4. 回复记录：系统未开通回复功能，回复率项暂缓计分；优秀名额比例由督导中心每学年发文确定。")
@@ -177,3 +176,29 @@ blockquote{{border-left:3px solid #1F4E79;margin:16px 0;padding:8px 14px;backgro
 p.li{{margin:6px 0;padding-left:8px}}
 @media print{{body{{margin:0}}}}
 </style></head><body>{body}</body></html>"""
+
+
+def build_print_html(res: dict, ledger: dict | None = None) -> str:
+    """打印视图：打开即调起系统打印对话框（可选打印机、纸张与份数）。"""
+    html = build_html(res, ledger)
+    style = """
+<style>
+@page{size:A4;margin:18mm 16mm}
+body{max-width:none;margin:0;padding:0;font-size:13px}
+h2{page-break-after:avoid}
+tr{page-break-inside:avoid}
+@media screen{body{margin:28px auto;max-width:900px;padding:0 24px}}
+</style>"""
+    script = """
+<div id="print-tip" style="position:fixed;right:18px;top:18px;background:#1F4E79;color:#fff;
+padding:9px 14px;border-radius:8px;font:13px 微软雅黑,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.18)">
+打印对话框未出现？点此 <button onclick="window.print()" style="margin-left:6px;border:0;border-radius:6px;
+padding:3px 10px;background:#fff;color:#1F4E79;cursor:pointer">打印</button></div>
+<script>
+window.addEventListener("load", function () {
+  var t = document.getElementById("print-tip");
+  setTimeout(function () { try { window.print(); } catch (e) {} }, 350);
+  window.addEventListener("afterprint", function () { if (t) t.style.display = "none"; });
+});
+</script>"""
+    return html.replace("</head>", style + "</head>").replace("</body>", script + "</body>")

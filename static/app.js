@@ -389,10 +389,6 @@ function renderOverview(v) {
     { l: "集中突击填报", v: pct(m.batch_share), d: "单日≥10条且占个人总量≥50%", s: m.batch_share > .2 ? "warn" : "ok" },
     { l: "同课程重复同一文本", v: `${int(m.self_dup)} 条`, d: "同一信息员对同课重复提交", s: "warn" },
   ];
-  if (m.college_fallback > 0) {
-    risk.unshift({ l: "学院字段缺失，已按学号识别", v: `${int(m.college_fallback)} 条`,
-      d: `源表填写 ${int(m.college_provided)} 条，建议补填「学生信息员学院」`, s: "warn" });
-  }
   const sl = scopeLabel();
   v.innerHTML = `${scopeBanner}
   ${sl ? `<div class="scope-note">统计范围：<b>${esc(sl)}</b>${m.date_from ? `　提交时间 ${esc(m.date_from)} 至 ${esc(m.date_to)}` : ""}　共 ${int(m.records)} 条反馈、${int(m.informants)} 名信息员</div>` : ""}
@@ -414,7 +410,7 @@ function renderOverview(v) {
       <div class="card-pad">
         <div class="bars">
           ${high.map(r => `<div class="b-row" data-college="${esc(r.college)}" style="cursor:pointer">
-            <span title="${esc(r.college)}">${esc(r.college.replace("学院", ""))}</span>
+            <span title="${esc(r.college)}">${esc(r.college)}</span>
             <div class="track ${r.rate >= .9 ? "" : r.rate >= .75 ? "warn" : "bad"}"><i style="width:${(r.rate || 0) * 100}%"></i></div>
             <span class="val">${pct(r.rate)}</span></div>`).join("")}
         </div>
@@ -465,7 +461,7 @@ function renderOverview(v) {
         const r = (S.state.settings || {}).rules || {}, j = r.judge || {};
         return `有效字数≥${j.min_chars ?? 15}；教学要素≥${j.min_cats ?? 1} 类；与他人整段相同≥${j.dup_invalid ?? 3} 次；质量分≥${j.min_score ?? 45}。任一不满足即判无效。`;
       })()}
-      <br>学院归属优先取源表「学生信息员学院」，缺失时按学号识别。
+      <br>学院归属取源表「学生信息员学院」。
     </div>
   </div>`;
 
@@ -586,11 +582,17 @@ function renderImport(v) {
       S.state = await api("/api/state");
       await refreshScopeOpts();
       await setBatch(r.id);
-      const fb = r.metrics.college_fallback || 0;
-      toast(`导入成功：${int(r.metrics.records)} 条，归入 ${r.name}，有效率 ${pct(r.metrics.rate)}${fb ? `；${int(fb)} 条学院按学号识别` : ""}`);
+      toast(`导入成功：${int(r.metrics.records)} 条，归入 ${r.name}，有效率 ${pct(r.metrics.rate)}`);
     } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = "导入并判定"; }
   });
-  $$("[data-open]", v).forEach(b => b.addEventListener("click", () => setBatch(Number(b.dataset.open))));
+  $$("[data-open]", v).forEach(b => b.addEventListener("click", async () => {
+    try {
+      await setBatch(Number(b.dataset.open), false);
+      toast("已切换批次");
+      location.hash = "#overview";
+      await render();
+    } catch (e) { toast(e.message, true); }
+  }));
   $("#btn-recalc-all").addEventListener("click", async () => {
     if (!S.state.batches.length) return toast("暂无批次", true);
     if (!confirm("按当前「规则配置」重算全部已导入批次？")) return;
@@ -699,7 +701,7 @@ function recordDrawer(r) {
       <b style="font-size:20px;color:var(--navy)">${r.score}<span class="small muted"> 分</span></b></div>
     <div class="divider"></div>
     <dl class="kv">
-      <dt>信息员学院</dt><dd>${esc(r.college)} <span class="muted small">（${r.college_from === "源表" ? "源表填写" : "按学号识别"}）</span></dd>
+      <dt>信息员学院</dt><dd>${esc(r.college)}</dd>
       <dt>信息员</dt><dd>${esc(r.name)}（${esc(r.sid)}）</dd>
       <dt>任课教师</dt><dd>${esc(r.teacher)}</dd>
       <dt>课程</dt><dd>${esc(r.course)}</dd>
@@ -780,12 +782,12 @@ function renderColleges(v) {
   <div class="grid g2 mt18">
     <div class="card"><div class="card-h"><h3>模板重复率</h3><div class="desc">整段相同/模板句占比</div></div>
       <div class="card-pad"><div class="bars">${rows.slice().sort((a, b) => b.duprate - a.duprate).map(r =>
-        `<div class="b-row"><span class="small">${esc(r.college.replace("学院", ""))}</span>
+        `<div class="b-row"><span class="small">${esc(r.college)}</span>
           <div class="track ${r.duprate <= .1 ? "" : r.duprate <= .2 ? "warn" : "bad"}"><i style="width:${Math.min(100, r.duprate * 100 * 2.4)}%"></i></div>
           <span class="val">${pct(r.duprate)}</span></div>`).join("")}</div></div></div>
     <div class="card"><div class="card-h"><h3>7 日内提交率</h3><div class="desc">课后 7 日内</div></div>
       <div class="card-pad"><div class="bars">${rows.slice().sort((a, b) => b.week7 - a.week7).map(r =>
-        `<div class="b-row"><span class="small">${esc(r.college.replace("学院", ""))}</span>
+        `<div class="b-row"><span class="small">${esc(r.college)}</span>
           <div class="track ${r.week7 >= .7 ? "" : r.week7 >= .4 ? "warn" : "bad"}"><i style="width:${(r.week7 || 0) * 100}%"></i></div>
           <span class="val">${pct(r.week7)}</span></div>`).join("")}</div></div></div>
   </div>`;
@@ -932,7 +934,7 @@ function renderExam(v) {
       <div class="table-wrap"><table class="data">
         <thead><tr><th>学院</th><th class="num">2.1 人均有效</th><th class="num">2.2 按时</th><th class="num">2.3 突击</th>
           <th class="num">3.1 有效率</th><th class="num">3.2 无效占比</th><th class="num">3.3 重复</th><th class="num">3.4 零有效</th></tr></thead>
-        <tbody>${rows.map(r => `<tr><td class="small cell-strong">${esc(r.college.replace("学院", ""))}</td>
+        <tbody>${rows.map(r => `<tr><td class="small cell-strong">${esc(r.college)}</td>
           <td class="num">${num(r.k21)}</td><td class="num">${num(r.k22)}</td><td class="num">${num(r.k23)}</td>
           <td class="num">${num(r.k31)}</td><td class="num">${num(r.k32)}</td><td class="num">${num(r.k33)}</td><td class="num">${num(r.k34)}</td></tr>`).join("")}</tbody>
       </table></div></div>
@@ -967,37 +969,54 @@ function renderExam(v) {
 let previewLoaded = false;
 async function renderExport(v) {
   const sl = scopeLabel();
+  const tpls = [
+    { k: "full", n: "完整台账（7 表）", d: "说明口径、学院汇总、信息员一览、无效清单、逐条判定、无效主因、学院考核试算" },
+    { k: "brief", n: "学院简报（3 表）", d: "说明口径、学院汇总、学院考核试算，适合交学院与会议通报" },
+    { k: "informant", n: "信息员考核单（2 表）", d: "说明口径、信息员一览，适合信息员评定与公示" },
+    { k: "detail", n: "明细核查单（3 表）", d: "说明口径、无效清单、逐条判定，适合逐条核查与申诉" },
+  ];
+  const extra = (S.me || {}).role === "college" ? "本院版本另附「08 本院任课教师被评」" : "";
   v.innerHTML = `
   ${sl ? `<div class="scope-note">当前统计范围：<b>${esc(sl)}</b>，导出台账与分析报告均按此口径生成（不含量化台账分）。</div>` : ""}
   <div class="grid g3">
     <div class="card card-pad">
       <div class="badge info">Excel 工作簿</div>
-      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">七表合一的分析台账</h3>
-      <div class="small muted">说明与口径、学院汇总、信息员一览、无效清单、逐条判定、无效主因、学院考核试算${(S.me || {}).role === "college" ? "，以及本院任课教师被评附表" : ""}。</div>
+      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">按模板导出分析台账</h3>
+      <div class="field"><label>选择模板</label>
+        <select class="input" id="xlsx-tpl">${tpls.map(t => `<option value="${t.k}">${esc(t.n)}</option>`).join("")}</select></div>
+      <div class="small muted mt8" id="xlsx-tpl-desc">${esc(tpls[0].d)}${extra ? "；" + esc(extra) : ""}</div>
       <button class="btn primary mt18" id="dl-xlsx">下载 .xlsx</button>
     </div>
     <div class="card card-pad">
-      <div class="badge plain">总结报告 · Markdown</div>
-      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">学期分析报告（可再编辑）</h3>
-      <div class="small muted">六部分结构：总体、无效结构、学院比较、信息员履职、考核试算、问题建议。</div>
-      <button class="btn mt18" id="dl-md">下载 .md</button>
+      <div class="badge plain">分析报告 · Word</div>
+      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">学期分析报告（.docx）</h3>
+      <div class="small muted">六部分结构：总体、无效结构、学院比较、信息员履职、考核试算、问题建议；可直接在 Word 里改。</div>
+      <button class="btn primary mt18" id="dl-docx">下载 .docx</button>
     </div>
     <div class="card card-pad">
-      <div class="badge plain">总结报告 · HTML</div>
-      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">可直接打印</h3>
-      <div class="small muted">适合会议投屏与打印。</div>
-      <button class="btn mt18" id="dl-html">下载 .html</button>
+      <div class="badge plain">分析报告 · 打印</div>
+      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">直接打印</h3>
+      <div class="small muted">打开排版好的打印视图并调起系统打印对话框，可选打印机、纸张与份数。</div>
+      <button class="btn mt18" id="btn-print">直接打印</button>
     </div>
   </div>
 
   <div class="card mt18">
-    <div class="card-h"><h3>报告预览</h3><div class="desc">与下载内容一致，随台账分实时更新</div></div>
+    <div class="card-h"><h3>报告预览</h3><div class="desc">与 Word、打印内容一致，随台账分实时更新</div></div>
     <div class="card-pad"><div class="md" id="md-preview">加载中…</div></div>
   </div>`;
 
-  $("#dl-xlsx").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/export.xlsx`));
-  $("#dl-md").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/report?format=md`));
-  $("#dl-html").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/report?format=html`));
+  const sel = $("#xlsx-tpl");
+  sel.addEventListener("change", () => {
+    const t = tpls.find(x => x.k === sel.value) || tpls[0];
+    $("#xlsx-tpl-desc").textContent = t.d + (extra ? "；" + extra : "");
+  });
+  $("#dl-xlsx").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/export.xlsx?template=${sel.value}`));
+  $("#dl-docx").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/report?format=docx`));
+  $("#btn-print").addEventListener("click", () => {
+    const w = window.open(scopedUrl(`/api/batches/${S.batch || 0}/report?format=print`), "_blank");
+    if (!w) toast("浏览器拦截了弹出窗口，请允许本页面弹出窗口后重试", true);
+  });
   try {
     const d = await api(`/api/batches/${S.batch || 0}/report/preview`);
     $("#md-preview").innerHTML = mdToHtml(d.md);
@@ -1134,7 +1153,10 @@ async function renderSettings(v) {
           </div>
           <div class="row mt12"><button class="btn" id="s-test">测试连接</button>
             <span class="small muted" id="s-test-msg">未测试</span></div>
-          <div class="hint">兼容 OpenAI 格式接口。Key 仅保存在本机 config.json。</div>
+          <div class="row mt12" style="gap:10px;align-items:center">
+            <button class="btn sm" id="s-balance">查询余额</button>
+            <span class="small" id="s-balance-msg">—</span></div>
+          <div class="hint">兼容 OpenAI 格式接口。Key 仅保存在本机 config.json；余额查询支持 DeepSeek（返回金额，不回显 Key）。</div>
         </div>
       </div>
 
@@ -1189,6 +1211,19 @@ async function renderSettings(v) {
       $("#s-test-msg").textContent = r.message;
       toast(r.ok ? "接口连通" : r.message, !r.ok);
     } catch (e) { $("#s-test-msg").textContent = e.message; toast(e.message, true); }
+  });
+  $("#s-balance").addEventListener("click", async () => {
+    const box = $("#s-balance-msg");
+    box.textContent = "查询中…"; box.style.color = "";
+    try {
+      const r = await api("/api/settings/balance");
+      if (!r.ok) { box.textContent = r.message || "查询失败"; box.style.color = "#b9554a"; return; }
+      const infos = r.balance_infos || [];
+      const sym = (cur) => cur === "CNY" ? "¥" : (cur === "USD" ? "$" : cur + " ");
+      box.innerHTML = `<b style="color:var(--navy)">可用余额 ${infos.map(i => sym(i.currency) + Number(i.total_balance).toFixed(2)).join(" / ")}</b>`
+        + (infos.length ? `<span class="muted">（${infos.map(i => `充值 ${sym(i.currency)}${Number(i.topped_up_balance).toFixed(2)} · 赠送 ${sym(i.currency)}${Number(i.granted_balance).toFixed(2)}`).join("；")}）</span>` : "")
+        + (r.is_available === false ? ' <span class="badge bad">余额不足</span>' : " ");
+    } catch (e) { box.textContent = e.message; box.style.color = "#b9554a"; }
   });
   $("#s-save").addEventListener("click", async () => {
     const payload = {
@@ -1359,13 +1394,6 @@ async function renderRules(v) {
           <div class="grid g2">${sec.items.map(f => rfField(f, rules)).join("")}</div>
         </div>
       </div>`).join("")}
-      <div class="card mt18">
-        <div class="card-h"><h3>五、学院代码映射</h3><div class="desc">源表未填学院时按学号识别</div></div>
-        <div class="card-pad">
-          <div class="tag-list">${Object.entries(map).map(([k, n]) => `<span class="badge plain">${esc(k)} ${esc(n)}</span>`).join("")}</div>
-          <div class="hint">源表已填写「学生信息员学院」时以源表为准。学院新设、合并或代码变化，改 engine.py 的 COLLEGE_MAP 后重启。</div>
-        </div>
-      </div>
     </div>
 
     <div>
@@ -1686,7 +1714,8 @@ function timeCandidates(history) {
 }
 
 async function renderSubmit(v) {
-  const rows = (await api("/api/my/feedback")).rows || [];
+  const rec = await api("/api/my/records?size=200");
+  const rows = (rec.rows || []).slice(0, 100);
   const opt = await api("/api/my/options");
   const teachers = (opt.teachers || []).map(t => ({ v: t.n, label: t.n, sub: `${t.t}${t.c ? " · " + t.c : ""}`, tid: t.t, college: t.c }));
   const courses = (opt.courses || []).map(c => ({ v: c, label: c }));
@@ -1715,15 +1744,19 @@ async function renderSubmit(v) {
       </div>
     </div>
     <div class="card">
-      <div class="card-h"><h3>我的提交记录</h3><div class="desc">共 ${rows.length} 条</div></div>
+      <div class="card-h"><h3>我的提交记录</h3><div class="desc">共 ${int(rec.total || rows.length)} 条（含已导入判定的记录）</div></div>
       <div class="table-wrap"><table class="data">
-        <thead><tr><th>课程</th><th>上课时间</th><th>上课地点</th><th>提交时间</th><th class="center">状态</th></tr></thead>
-        <tbody>${rows.length ? rows.map(r => `<tr><td class="cell-strong">${esc(r.course)}</td>
-          <td class="small muted">${esc(r.class_time)}</td><td class="small muted">${esc(r.class_place || "—")}</td>
-          <td class="small muted">${esc(r.submit_time)}</td>
-          <td class="center"><span class="badge ${r.status === "已归集" ? "ok" : "info"}">${esc(r.status)}</span></td></tr>`).join("")
+        <thead><tr><th>课程</th><th>任课教师</th><th>上课时间</th><th>提交时间</th><th class="center">状态</th></tr></thead>
+        <tbody>${rows.length ? rows.map(r => {
+          const st = r.status === "待归集" ? '<span class="badge info">待归集</span>'
+            : (r.valid === "有效" ? '<span class="badge ok">有效</span>' : '<span class="badge bad">无效</span>');
+          return `<tr><td class="cell-strong">${esc(r.course)}</td>
+          <td class="small">${esc(r.teacher || "—")}</td>
+          <td class="small muted">${esc(r.class_time)}</td><td class="small muted">${esc(r.submit_time)}</td>
+          <td class="center">${st}</td></tr>`; }).join("")
           : `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">还没有提交过反馈</td></tr>`}</tbody>
       </table></div>
+      <div class="card-pad small muted" style="padding-top:10px">已导入批次的记录按学号自动归到本人名下；完整评价原文可在「我的反馈 → 我的评教明细」查看。</div>
     </div>
   </div>`;
 

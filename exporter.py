@@ -75,7 +75,7 @@ def _sheet(wb, title, subtitle, headers, widths, rows, freeze=True, align_center
     return ws
 
 
-def build_xlsx(res: dict, ledger: dict | None = None) -> bytes:
+def build_xlsx(res: dict, ledger: dict | None = None, template: str = "full") -> bytes:
     m, df, g, c = res["metrics"], res["records"], res["informants"], res["colleges"]
     ledger = ledger or {}
     wb = Workbook()
@@ -100,8 +100,7 @@ def build_xlsx(res: dict, ledger: dict | None = None) -> bytes:
     lines = [
         ("统计学期", term),
         ("数据来源", f"信息员反馈系统导出，共 {m['records']:,} 条，提交时间 {res['records']['提交时间'].min()} 至 {res['records']['提交时间'].max()}"),
-        ("学院归属", f"以源表“学生信息员学院”为准：源表填写 {m.get('college_provided', 0):,} 条，"
-                     f"缺失按学号识别 {m.get('college_fallback', 0):,} 条；学院考核按信息员所属学院归集"),
+        ("学院归属", "以源表“学生信息员学院”为准；学院考核按信息员所属学院归集"),
         ("判定口径", f"六项硬性无效＋质量分门槛：有效字数＜{j.get('min_chars', 15)}字、敷衍表述、教师口吻、"
                      f"教学要素＜{j.get('min_cats', 1)}类、与他人整段相同≥{j.get('dup_invalid', 3)}次、"
                      f"质量分＜{j.get('min_score', 45)}分"),
@@ -235,6 +234,19 @@ def build_xlsx(res: dict, ledger: dict | None = None) -> bytes:
                ["序号", "任课教师", "课程数", "被评条数", "有效条数", "有效率", "平均质量分", "报送信息员", "信息员学院"],
                [6, 12, 8, 10, 10, 10, 10, 10, 26], trows,
                align_center=(1, 3, 4, 5, 6, 7, 8), pct_cols=(6,), num_cols=(7,))
+
+    # 按模板裁剪工作表（08 附表只要有就保留）
+    keep = {
+        "brief": ("01", "02", "07"),
+        "informant": ("01", "03"),
+        "detail": ("01", "04", "05", "06"),
+    }.get((template or "full").strip().lower())
+    if keep:
+        for ws in list(wb.worksheets):
+            if ws.title.startswith("08"):
+                continue
+            if not ws.title.startswith(keep):
+                wb.remove(ws)
 
     bio = io.BytesIO()
     wb.save(bio)

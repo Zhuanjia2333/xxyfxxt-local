@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 
 import pandas as pd
-from flask import (Flask, g, jsonify, redirect, render_template, request,
+from flask import (Flask, Response, g, jsonify, redirect, render_template, request,
                    send_file, session, url_for)
 
 import ai
@@ -606,9 +606,11 @@ def export_xlsx(bid):
     meta = res.get("meta") or {}
     b = store.get_batch(bid) if bid else None
     led = {} if meta.get("aggregate") else store.get_ledger(bid)
-    data = exporter.build_xlsx(res, led)
+    data = exporter.build_xlsx(res, led, template=(request.args.get("template") or "full"))
     tag = meta.get("term") or (b or {}).get("term") or (b or {}).get("name") or "统计范围"
-    fn = f"信息员评教质量分析_{tag}_{time.strftime('%Y%m%d')}.xlsx"
+    tname = {"brief": "学院简报", "informant": "信息员考核单", "detail": "明细核查单"}.get(
+        (request.args.get("template") or "full"), "完整台账")
+    fn = f"信息员评教质量分析_{tname}_{tag}_{time.strftime('%Y%m%d')}.xlsx"
     return send_file(io.BytesIO(data), as_attachment=True, download_name=fn,
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -624,6 +626,13 @@ def report_file(bid):
     led = {} if meta.get("aggregate") else store.get_ledger(bid)
     tag = meta.get("term") or (b or {}).get("term") or (b or {}).get("name") or "统计范围"
     stem = f"信息员评教质量分析报告_{tag}_{time.strftime('%Y%m%d')}"
+    if fmt == "print":
+        return Response(report.build_print_html(res, led), mimetype="text/html")
+    if fmt == "docx":
+        from docx_report import build_docx
+        data = build_docx(res, led)
+        return send_file(io.BytesIO(data), as_attachment=True, download_name=stem + ".docx",
+                         mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     if fmt == "html":
         html = report.build_html(res, led)
         return send_file(io.BytesIO(html.encode("utf-8")), as_attachment=True, download_name=stem + ".html",
@@ -818,6 +827,31 @@ def test_settings():
             return jsonify({"ok": False, "message": f"接口返回 {r.status_code}：{r.text[:200]}"})
         return jsonify({"ok": True, "message": "接口连通，可以正常调用"})
     except Exception as e:
+        return jsonify({"ok": False, "message": f"{type(e).__name__}: {e}"})
+
+
+@app.get("/api/settings/balance")
+def api_balance():
+    """查询大模型接口账户余额（仅返回金额，不回传 Key）。"""
+    cfg = ai.load_config()
+    a = cfg.get("ai") or {}
+    key = (a.get("api_key") or "").strip()
+    base = (a.get("base_url") or "").strip().rstrip("/")
+    if not key:
+        return jsonify({"ok": False, "message": "未配置 API Key"})
+    if "deepseek" not in base.lower():
+        return jsonify({"ok": False, "message": "当前接口不提供余额查询（DeepSeek 支持）"})
+    root = base[:-3].rstrip("/") if base.endswith("/v1") else base
+    import requests
+    try:
+        r = requests.get(root + "/user/balance",
+                         headers={"Authorization": f"Bearer {key}", "Accept": "application/json"}, timeout=15)
+        if r.status_code >= 400:
+            return jsonify({"ok": False, "message": f"接口返回 {r.status_code}：{r.text[:150]}"})
+        d = r.json()
+        return jsonify({"ok": True, "is_available": d.get("is_available"),
+                        "balance_infos": d.get("balance_infos") or []})
+    except Exception as e:  # noqa: BLE001
         return jsonify({"ok": False, "message": f"{type(e).__name__}: {e}"})
 
 

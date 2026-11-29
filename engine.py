@@ -655,7 +655,7 @@ def demo_summary(res: dict) -> str:
     m, c, g = res["metrics"], res["colleges"], res["informants"]
     lines = [f"学期：{m.get('term') or '未命名'}；记录 {m['records']} 条，有效 {m['valid']}（{m['rate']:.1%}），无效 {m['invalid']}。",
              f"信息员 {m['informants']} 人，班级按一班一人计 {m['classes']} 个，被评教师 {m['teachers']} 人，课程 {m['courses']} 门。",
-             f"学院归属：源表填写 {m.get('college_provided', 0)} 条，按学号识别 {m.get('college_fallback', 0)} 条。"]
+             f"学院归属：以源表“学生信息员学院”为准。"]
     lines.append("信息员学院数据：")
     lim = m["limits"]["verify"]
     for _, r in c.iterrows():
