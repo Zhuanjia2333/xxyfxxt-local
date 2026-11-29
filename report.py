@@ -82,6 +82,16 @@ def build_report(res: dict, ledger: dict | None = None) -> str:
         lines.append("全部反馈判为无效的信息员 " + str(len(zero)) + " 人（" +
                      "、".join(f"{r['信息员姓名']}（{r.college}，{int(r['n'])}条）" for _, r in zero.iterrows()) +
                      "），应按“约谈—限期整改—更换补位”处理。")
+    tr = res.get("teacher_records")
+    if tr is not None and len(tr) and "任课教师姓名" in tr.columns:
+        lines.append("")
+        lines.append("## 附：本院任课教师被评情况")
+        lines.append("")
+        vs = int((tr["valid"] == "有效").sum()) if "valid" in tr.columns else 0
+        lines.append(f"本院任课教师中有 {tr['任课教师姓名'].nunique()} 人被学生评教，涉及反馈 {len(tr):,} 条"
+                     f"（含外院学生报送），有效 {vs:,} 条，有效率 {_p(vs / max(1, len(tr)))}。"
+                     "该部分仅作本院掌握教师课堂反馈的参考，不并入学院考核按信息员所属学院的归集口径。")
+
     lines.append("")
     lines.append("## 五、学院考核试算")
     lines.append("")

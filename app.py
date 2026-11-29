@@ -36,8 +36,8 @@ store.init_db()
 auth.bootstrap()
 
 PUBLIC_PREFIX = ("/static/", "/favicon", "/api/auth/login", "/api/health")
-ADMIN_ONLY = ("/api/users", "/api/teachers", "/api/informants", "/api/teaching", "/api/classes",
-              "/api/feedback", "/api/roster")
+ADMIN_ONLY = ("/api/teachers", "/api/teaching", "/api/classes", "/api/feedback")
+STAFF = ("admin", "supervisor", "college")
 MY_PREFIX = ("/api/my", "/api/auth")
 RULES_ZONE = ("/api/rules", "/api/recalc")
 SETTINGS_ZONE = ("/api/settings",)
@@ -67,6 +67,19 @@ def _guard():
         return redirect(url_for("index"))
     if path.startswith(ADMIN_ONLY) and role != "admin":
         return jsonify({"error": "仅系统管理员可操作", "code": "forbidden"}), 403
+    if path.startswith("/api/users") and role not in STAFF:
+        return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
+    if role == "college" and path.startswith("/api/users") and (
+            request.method == "DELETE" or path.endswith("/import") or path.endswith("/template.xlsx")
+            or path.endswith("/sync-roster")):
+        return jsonify({"error": "二级学院账号只能维护本学院信息员账号", "code": "forbidden"}), 403
+    if path.startswith("/api/users/sync-roster") and role not in ("admin", "supervisor"):
+        return jsonify({"error": "名册同步仅督导中心与系统管理员可操作", "code": "forbidden"}), 403
+    if path.startswith("/api/informants") or path.startswith("/api/roster"):
+        if role not in STAFF:
+            return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
+        if role == "college" and path.startswith("/api/informants") and request.method == "DELETE":
+            return jsonify({"error": "删除信息员仅督导中心或系统管理员可操作", "code": "forbidden"}), 403
     if path.startswith(RULES_ZONE) and role not in ("admin", "supervisor"):
         return jsonify({"error": "规则配置仅督导中心与系统管理员可操作", "code": "forbidden"}), 403
     if path.startswith(SETTINGS_ZONE) and role != "admin":
@@ -299,6 +312,31 @@ def _college_view(res):
     view["meta"] = dict(meta)
     view["meta"]["scoped_college"] = col
     view["meta"]["scope"] = (view.get("metrics") or {}).get("term", meta.get("term", ""))
+    view["meta"]["scope_note"] = "本学院信息员报送（学院考核同口径）"
+    try:  # 附：本院任课教师被评（可含外院学生报送），只作附表，不并入主口径
+        teachers = store.list_teachers()
+        tids = {str(t.get("tid") or "").strip() for t in teachers if (t.get("college") or "") == col}
+        tids = {t for t in tids if t}
+        tnames = {t.get("name") for t in teachers if (t.get("college") or "") == col and t.get("name")}
+        tr = None
+        if tids and "任课教师工号" in df.columns:
+            ser = df["任课教师工号"].astype(str).str.strip()
+            tr = df[ser.isin(tids) | ser.str.zfill(6).isin({t.zfill(6) for t in tids})]
+        elif tnames and "任课教师姓名" in df.columns:
+            tr = df[df["任课教师姓名"].isin(tnames)]
+        if tr is not None and len(tr):
+            view["teacher_records"] = tr.reset_index(drop=True)
+            view["meta"]["teacher_scope"] = True
+    except Exception:  # noqa: BLE001
+        pass
+    for k in ("colleges", "informants"):  # 学院/信息员维度只保留本院行，避免出现外院名单
+        fr = view.get(k)
+        try:
+            if fr is not None and "college" in fr.columns:
+                view[k] = fr[fr["college"] == col].reset_index(drop=True)
+        except Exception:  # noqa: BLE001
+            pass
+
     if len(COLLEGE_VIEW_CACHE) >= COLLEGE_VIEW_MAX:
         COLLEGE_VIEW_CACHE.pop(next(iter(COLLEGE_VIEW_CACHE)))
     COLLEGE_VIEW_CACHE[key] = view
@@ -459,7 +497,8 @@ def summary(bid):
                  "created_at": meta.get("created_at") or (b or {}).get("created_at", ""),
                  "source": meta.get("source_name") or (b or {}).get("source_name", ""),
                  "aggregate": bool(meta.get("aggregate")), "scope": m.get("term", ""),
-                 "scoped_college": meta.get("scoped_college") or ""},
+                 "scoped_college": meta.get("scoped_college") or "",
+                 "scope_note": meta.get("scope_note") or ""},
         "metrics": m,
         "colleges": _colleges_payload(full, mine=_my_college()),
         "informants": _informants_payload(res) if res.get("informants") is not None else [],
@@ -791,6 +830,9 @@ def _xlsx(data: bytes, name: str):
 @app.get("/api/users")
 def list_users():
     rows = store.list_users()
+    col = _my_college()
+    if col:
+        rows = [r for r in rows if r["role"] == "informant" and (r.get("college") or "") == col]
     for r in rows:
         r["role_name"] = auth.ROLES.get(r["role"], r["role"])
         r["must_change"] = bool(r.get("must_change"))
@@ -803,13 +845,25 @@ def save_user():
     username = (d.get("username") or "").strip()
     name = (d.get("name") or "").strip()
     role = d.get("role") or "college"
+    me = (g.user or {}).get("role")
+    mycol = _my_college()
+    old = store.get_user(username) if username else None
     if not username or not name:
         return jsonify({"error": "账号与姓名必填"}), 400
+    if me == "college":
+        if not mycol:
+            return jsonify({"error": "二级学院账号未配置所属学院"}), 403
+        if old and not (old["role"] == "informant" and (old.get("college") or "") == mycol):
+            return jsonify({"error": "只能维护本学院信息员账号"}), 403
+        role = "informant"
+        d["college"] = mycol
+    if me == "supervisor":
+        if role == "admin" or (old and old["role"] == "admin"):
+            return jsonify({"error": "督导中心不能创建或修改系统管理员账号"}), 403
     if role not in auth.ROLES:
         return jsonify({"error": "角色不正确"}), 400
     if role == "college" and not (d.get("college") or "").strip():
         return jsonify({"error": "二级学院账号必须选择所属学院"}), 400
-    old = store.get_user(username)
     pw = d.get("password") or ("" if old else username)
     uid = store.upsert_user(username, name, role, d.get("college", ""), d.get("phone", ""),
                             d.get("status", "启用"), auth.hashpw(pw) if pw else None, 1)
@@ -821,6 +875,12 @@ def reset_user(uid):
     u = store.get_user_by_id(uid)
     if not u:
         return jsonify({"error": "账号不存在"}), 404
+    me = (g.user or {}).get("role")
+    mycol = _my_college()
+    if me == "college" and not (u["role"] == "informant" and (u.get("college") or "") == mycol):
+        return jsonify({"error": "只能重置本学院信息员账号"}), 403
+    if me == "supervisor" and u["role"] == "admin":
+        return jsonify({"error": "督导中心不能重置系统管理员密码"}), 403
     if u["role"] == "admin" and u["username"] == "admin":
         pw = "admin123"
     else:
@@ -834,6 +894,11 @@ def remove_user(uid):
     u = store.get_user_by_id(uid)
     if not u:
         return jsonify({"error": "账号不存在"}), 404
+    me = (g.user or {}).get("role")
+    if me == "college":
+        return jsonify({"error": "删除账号仅督导中心或系统管理员可操作"}), 403
+    if me == "supervisor" and u["role"] != "informant":
+        return jsonify({"error": "督导中心只能删除信息员账号"}), 403
     if u["username"] == "admin":
         return jsonify({"error": "内置管理员不能删除"}), 400
     if u["id"] == (g.user or {}).get("id"):
@@ -932,7 +997,11 @@ def import_teachers():
 
 @app.get("/api/informants")
 def list_informants():
-    return jsonify({"rows": store.list_informants()})
+    rows = store.list_informants()
+    col = _my_college()
+    if col:
+        rows = [r for r in rows if (r.get("college") or "") == col]
+    return jsonify({"rows": rows, "scope_college": col})
 
 
 @app.post("/api/informants")
@@ -945,11 +1014,13 @@ def create_informant():
     if store.get_informant(sid):
         return jsonify({"error": f"学号 {sid} 已存在"}), 409
     status = d.get("status") or "在册"
-    store.upsert_informant(sid, name, d.get("college", ""), d.get("class_name", ""),
+    mycol = _my_college()
+    college = mycol or d.get("college", "")
+    store.upsert_informant(sid, name, college, d.get("class_name", ""),
                            status, d.get("phone", ""), d.get("note", ""))
     acc = None
     if status == "在册" and not store.get_user(sid):
-        store.upsert_user(sid, name, "informant", d.get("college", ""), "", "启用",
+        store.upsert_user(sid, name, "informant", college, "", "启用",
                           auth.hashpw(sid), 1)
         acc = sid
     return jsonify({"ok": True, "sid": sid, "account_created": acc})
@@ -964,12 +1035,36 @@ def update_informant(sid):
     name = str(d.get("name") or "").strip()
     if not name:
         return jsonify({"error": "姓名必填"}), 400
-    store.upsert_informant(sid, name, d.get("college", old.get("college") or ""),
+    mycol = _my_college()
+    if mycol and (old.get("college") or "") != mycol:
+        return jsonify({"error": "只能维护本学院信息员"}), 403
+    store.upsert_informant(sid, name, mycol or d.get("college", old.get("college") or ""),
                            d.get("class_name", old.get("class_name") or ""),
                            d.get("status") or old.get("status") or "在册",
                            d.get("phone", old.get("phone") or ""),
                            d.get("note", old.get("note") or ""))
     return jsonify({"ok": True})
+
+
+@app.post("/api/informants/<sid>/reset-password")
+def reset_informant_password(sid):
+    """重置信息员登录密码（默认重置为学号，首登强制改密）。"""
+    info = store.get_informant(sid)
+    if not info:
+        return jsonify({"error": "未找到该信息员"}), 404
+    mycol = _my_college()
+    if mycol and (info.get("college") or "") != mycol:
+        return jsonify({"error": "只能重置本学院信息员密码"}), 403
+    pw = sid
+    u = store.get_user(sid)
+    if u:
+        if u["role"] != "informant":
+            return jsonify({"error": "该学号对应非信息员账号，请在账号管理处理"}), 400
+        store.set_user_password(u["id"], auth.hashpw(pw), 1)
+    else:
+        store.upsert_user(sid, info.get("name") or "", "informant", info.get("college") or "",
+                          "", "启用", auth.hashpw(pw), 1)
+    return jsonify({"ok": True, "password": pw, "account_created": not bool(u)})
 
 
 @app.delete("/api/informants/<sid>")
@@ -994,9 +1089,24 @@ def import_informants():
         rows, errs = imports.parse_informants(f.read())
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": f"解析失败：{e}"}), 400
+    mycol = _my_college()
+    if mycol:
+        for r in rows:
+            r["college"] = mycol
     for r in rows:
         store.upsert_informant(r["sid"], r["name"], r["college"], r["class_name"], r["status"],
                                r["phone"], r["note"])
+    if mycol:
+        created = 0
+        for r in rows:
+            if (r.get("status") or "在册") != "在册" or store.get_user(r["sid"]):
+                continue
+            store.upsert_user(r["sid"], r["name"], "informant", mycol, "", "启用",
+                              auth.hashpw(r["sid"]), 1)
+            created += 1
+        return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs),
+                        "accounts_created": created, "accounts_updated": 0, "accounts_disabled": 0,
+                        "accounts_conflict": 0})
     synced = _sync_roster_accounts(False)
     return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs),
                     "accounts_created": synced["created_count"],
@@ -1132,6 +1242,13 @@ def roster_overview():
     informants = store.list_informants()
     teaching = store.list_teaching()
     classes = store.list_classes()
+    mycol = _my_college()
+    if mycol:
+        users = [u for u in users if (u.get("college") or "") == mycol]
+        teachers = [t for t in teachers if (t.get("college") or "") == mycol]
+        informants = [i for i in informants if (i.get("college") or "") == mycol]
+        classes = [c for c in classes if (c.get("college") or "") == mycol]
+        teaching = []
     active_sids = {(i["sid"] or "").strip() for i in informants if (i.get("status") or "在册") == "在册"}
     no_account = sorted(s for s in active_sids if not any(u["username"] == s for u in users))
     extra = sorted(u["username"] for u in users

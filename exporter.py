@@ -217,6 +217,25 @@ def build_xlsx(res: dict, ledger: dict | None = None) -> bytes:
            [6, 22, 9, 13, 9, 12, 10, 8, 11, 10, 11, 9, 9, 9, 10, 10, 10], rows,
            align_center=[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], pct_cols=(5,))
 
+    # 08 本院任课教师被评（仅学院视角附带，供学院掌握本院教师课堂反馈）
+    tr = res.get("teacher_records")
+    if tr is not None and len(tr):
+        trows = []
+        for i, (tname, sub) in enumerate(tr.groupby(tr["任课教师姓名"].astype(str), dropna=False), 1):
+            courses = int(sub["课程"].nunique()) if "课程" in sub.columns else 0
+            valid = int((sub["valid"] == "有效").sum()) if "valid" in sub.columns else 0
+            n = int(len(sub))
+            score = float(sub["score"].mean()) if "score" in sub.columns else 0.0
+            ppl = sub["信息员学号"].nunique() if "信息员学号" in sub.columns else 0
+            cols = sub["college"].unique().tolist() if "college" in sub.columns else []
+            trows.append([i, tname, courses, n, valid, valid / max(1, n), round(score, 1), int(ppl),
+                          "、".join(sorted(cols))])
+        _sheet(wb, "08 本院任课教师被评",
+               f"{term}　本院任课教师被评情况（含外院学生报送，供学院掌握本院教师课堂反馈）",
+               ["序号", "任课教师", "课程数", "被评条数", "有效条数", "有效率", "平均质量分", "报送信息员", "信息员学院"],
+               [6, 12, 8, 10, 10, 10, 10, 10, 26], trows,
+               align_center=(1, 3, 4, 5, 6, 7, 8), pct_cols=(6,), num_cols=(7,))
+
     bio = io.BytesIO()
     wb.save(bio)
     return bio.getvalue()

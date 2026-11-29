@@ -15,8 +15,8 @@ const PAGES = {
   exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college"],
   export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college"],
   chat: ["数据问答", "本期数据与制度口径", "admin,supervisor"],
-  roster: ["名册管理", "教师、信息员、任课关系与班级台账", "admin"],
-  users: ["账号管理", "账号、角色与初始密码", "admin"],
+  roster: ["名册管理", "教师、信息员、任课关系与班级台账", "admin,supervisor,college"],
+  users: ["账号管理", "账号、角色与初始密码", "admin,supervisor,college"],
   rules: ["规则配置", "判定阈值、比例与分值", "admin,supervisor"],
   settings: ["系统设置", "问答接口、展示与版权说明", "admin"],
   my: ["我的反馈", "本人履职情况与无效条目", "informant"],
@@ -360,11 +360,13 @@ function renderOverview(v) {
   const m = S.sum.metrics, c = S.sum.colleges, reasons = S.sum.reasons || [];
   const mineCol = (S.me || {}).role === "college" ? (S.me.college || "") : "";
   const scopeBanner = mineCol
-    ? `<div class="scope-note">本学院视角：<b>${esc(mineCol)}</b>。下列指标只统计本学院信息员报送的反馈；学院排名与全校有效率可在「学院分析」查看。</div>`
+    ? `<div class="scope-note">本学院视角：<b>${esc(mineCol)}</b>。指标按本学院信息员报送的反馈统计（与学院考核同口径）；本院任课教师被评情况见「报表导出」附表。学院排名与全校有效率可在「学院分析」查看。</div>`
     : "";
   const lv = m.levels || {};
   const zero = m.zero_persons || 0;
-  const high = c.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0));
+  const highAll = c.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0));
+  const high = mineCol ? highAll.filter(r => r.college === mineCol) : highAll;
+  const ownInfo = (S.sum.informants || []);
   const total = m.records || 1;
   const gradeBar = `
     <div style="display:flex;height:26px;border-radius:7px;overflow:hidden;border:1px solid #e4e9ef">
@@ -407,7 +409,8 @@ function renderOverview(v) {
 
   <div class="grid g2 mt18">
     <div class="card">
-      <div class="card-h"><h3>信息员学院有效率</h3><div class="desc">按有效率降序 · 点击查看</div></div>
+      <div class="card-h"><h3>${mineCol ? "本学院有效率" : "信息员学院有效率"}</h3>
+        <div class="desc">${mineCol ? "本院口径 · 全校排名见「学院分析」" : "按有效率降序 · 点击查看"}</div></div>
       <div class="card-pad">
         <div class="bars">
           ${high.map(r => `<div class="b-row" data-college="${esc(r.college)}" style="cursor:pointer">
@@ -438,7 +441,9 @@ function renderOverview(v) {
         <div class="row between small"><span class="muted">平均质量分</span><b>${num(((S.sum.colleges.find(r => r.self) || {}).avgscore ??
           (S.sum.colleges.reduce((s, r) => s + (r.avgscore || 0) * r.records, 0)) / total))} 分</b></div>
         <div class="row between small mt8"><span class="muted">7 日内提交率</span><b>${pct(m.within7_rate)}</b></div>
-        <div class="row between small mt8"><span class="muted">人均有效条数</span><b>${num(m.valid / Math.max(1, m.informants))} 条</b></div>
+        <div class="row between small mt8"><span class="muted">人均有效条数</span><b>${num(mineCol
+          ? ownInfo.reduce((s2, r) => s2 + (r.valid || 0), 0) / Math.max(1, ownInfo.length)
+          : m.valid / Math.max(1, m.informants))} 条</b></div>
         <div class="row between small mt8"><span class="muted">A级占有效反馈</span><b>${pct(m.A / Math.max(1, m.valid))}</b></div>
         <div class="row between small mt8"><span class="muted">早于上课提交</span><b>${pct(m.early_rate)}</b></div>
       </div>
@@ -968,7 +973,7 @@ async function renderExport(v) {
     <div class="card card-pad">
       <div class="badge info">Excel 工作簿</div>
       <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">七表合一的分析台账</h3>
-      <div class="small muted">说明与口径、学院汇总、信息员一览、无效清单、逐条判定、无效主因、学院考核试算。</div>
+      <div class="small muted">说明与口径、学院汇总、信息员一览、无效清单、逐条判定、无效主因、学院考核试算${(S.me || {}).role === "college" ? "，以及本院任课教师被评附表" : ""}。</div>
       <button class="btn primary mt18" id="dl-xlsx">下载 .xlsx</button>
     </div>
     <div class="card card-pad">
@@ -1765,21 +1770,44 @@ async function renderSubmit(v) {
 
 /* ================================================================ 系统管理员：账号 / 名册 */
 async function renderUsers(v) {
+  const me = (S.me && S.me.role) || "college";
+  const isCollege = me === "college";
+  const isSupervisor = me === "supervisor";
+  const isAdmin = me === "admin";
   const d = await api("/api/users");
   const rows = d.rows || [];
   const roles = d.roles || {};
-  let ov = { informants: 0, users: {}, informants_without_account: 0, accounts_not_in_roster: 0 };
-  try { ov = await api("/api/roster/overview"); } catch (e) { /* 忽略 */ }
+  let ov = null;
+  if (!isCollege) { try { ov = await api("/api/roster/overview"); } catch (e) { ov = null; } }
+  const collegeOpts = [...new Set(rows.map(r => r.college).filter(Boolean))].sort();
+  const cnt = (role) => rows.filter(r => r.role === role).length;
+  S.users = S.users || { q: "", role: "", college: "", status: "" };
+  const F = S.users;
+  const roleKeys = Object.keys(roles).filter(k => !(isSupervisor && k === "admin"));
+  const canReset = r => (isSupervisor ? r.role !== "admin" : true);
+  const canDelete = r => {
+    if (isCollege) return false;
+    if (isAdmin) return r.username !== "admin";
+    return isSupervisor && r.role === "informant";
+  };
+
   v.innerHTML = `
   <div class="roster-cards">
-    <div class="roster-card"><h4>账号总数</h4><div class="n">${rows.length}</div>
-      <div class="d">系统管理员 ${rows.filter(r => r.role === "admin").length} · 督导中心 ${rows.filter(r => r.role === "supervisor").length} · 二级学院 ${rows.filter(r => r.role === "college").length} · 信息员 ${rows.filter(r => r.role === "informant").length}</div></div>
+    <div class="roster-card"><h4>账号总数</h4><div class="n">${int(rows.length)}</div>
+      <div class="d">${isCollege
+        ? `本学院信息员账号 ${int(rows.length)} 个`
+        : `系统管理员 ${cnt("admin")} · 督导中心 ${cnt("supervisor")} · 二级学院 ${cnt("college")} · 信息员 ${cnt("informant")}`}</div></div>
+    ${isCollege ? `
+    <div class="roster-card"><h4>本学院账号规则</h4><div class="d" style="margin-top:8px">
+      可为本学院信息员重置密码；新增信息员请到「名册管理」，新号自动开通登录账号（账号＝学号，初始密码＝学号）。删除账号请联系督导中心。</div></div>
+    <div class="roster-card"><h4>安全提示</h4><div class="d" style="margin-top:8px">首次登录强制改密；重置后密码恢复为学号。</div></div>` : `
     <div class="roster-card"><h4>批量导入</h4><div class="d" style="margin-top:8px">按模板填账号、姓名、角色，一次导入全校账号；新账号初始密码与账号相同。</div>
       <div class="row mt12"><a class="btn sm" href="/api/users/template.xlsx">下载模板</a>
         <button class="btn sm primary" id="u-import">导入账号</button></div></div>
-    <div class="roster-card"><h4>安全提示</h4><div class="d" style="margin-top:8px">首次登录强制改密；忘记密码可在此重置为账号（管理员重置为 admin123）。</div></div>
+    <div class="roster-card"><h4>安全提示</h4><div class="d" style="margin-top:8px">首次登录强制改密；${isSupervisor ? "督导中心不能创建或修改系统管理员账号。" : "忘记密码可在此重置为账号（管理员重置为 admin123）。"}</div></div>`}
   </div>
 
+  ${(isAdmin || isSupervisor) && ov ? `
   <div class="card mt18">
     <div class="card-h"><h3>与名册同步</h3>
       <div class="desc">名册在册 → 账号：缺号自动补建（初始密码＝学号）、姓名与学院对齐、离册账号停用</div></div>
@@ -1797,15 +1825,16 @@ async function renderUsers(v) {
       </div>
       <div class="small mt12" id="u-sync-detail"></div>
     </div>
-  </div>
+  </div>` : ""}
 
+  ${(isAdmin || isSupervisor) ? `
   <div class="card mt18">
     <div class="card-h"><h3>新增 / 修改账号</h3><div class="desc">账号重复即为修改，不填密码时新账号默认用账号作初始密码</div></div>
     <div class="card-pad">
       <div class="grid g4">
         <div class="field"><label>账号（学号/工号）*</label><input class="input" id="u-username"></div>
         <div class="field"><label>姓名 *</label><input class="input" id="u-name"></div>
-        <div class="field"><label>角色 *</label><select class="input" id="u-role">${Object.entries(roles).map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join("")}</select></div>
+        <div class="field"><label>角色 *</label><select class="input" id="u-role">${roleKeys.map(k => `<option value="${k}">${esc(roles[k])}</option>`).join("")}</select></div>
         <div class="field"><label>所属学院（学院账号必填）</label>
           <input class="input" id="u-college" list="u-college-list" placeholder="如：文学院">
           <datalist id="u-college-list"></datalist></div>
@@ -1817,23 +1846,73 @@ async function renderUsers(v) {
         <div class="field" style="display:flex;align-items:flex-end"><button class="btn primary" id="u-save">保存账号</button></div>
       </div>
     </div>
-  </div>
+  </div>` : ""}
 
   <div class="card mt18">
-    <div class="card-h"><h3>账号列表</h3><div class="desc">共 ${rows.length} 个账号</div></div>
+    <div class="card-h"><h3>账号列表</h3><div class="desc" id="u-count"></div></div>
+    <div class="card-pad" style="border-bottom:1px solid var(--line-soft)">
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+        <input class="input" id="u-q" style="max-width:240px" placeholder="搜索账号 / 姓名" value="${esc(F.q)}">
+        ${isCollege ? "" : `<select class="input" id="u-f-role" style="max-width:160px"><option value="">全部角色</option>${roleKeys.map(k => `<option value="${k}" ${F.role === k ? "selected" : ""}>${esc(roles[k])}</option>`).join("")}</select>`}
+        ${isCollege ? "" : `<select class="input" id="u-f-college" style="max-width:190px"><option value="">全部学院</option>${collegeOpts.map(c => `<option ${F.college === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`}
+        <select class="input" id="u-f-status" style="max-width:130px"><option value="">全部状态</option>
+          <option ${F.status === "启用" ? "selected" : ""}>启用</option><option ${F.status === "停用" ? "selected" : ""}>停用</option></select>
+        <button class="btn sm ghost" id="u-f-clear">清空筛选</button>
+      </div>
+    </div>
     <div class="table-wrap"><table class="data">
-      <thead><tr><th>账号</th><th>姓名</th><th>角色</th><th>学院</th><th class="center">状态</th><th>最近登录</th><th class="center">操作</th></tr></thead>
-      <tbody>${rows.map(r => `<tr>
+      <thead><tr><th>账号</th><th>姓名</th><th>角色</th><th>学院</th><th class="center">状态</th><th>最近登录</th><th class="center" style="width:150px">操作</th></tr></thead>
+      <tbody id="u-rows"></tbody>
+    </table></div>
+  </div>
+  <input type="file" id="u-file" accept=".xlsx,.xls" hidden>`;
+
+  const paint = () => {
+    const q = F.q.trim().toLowerCase();
+    const out = rows.filter(r =>
+      (!q || r.username.toLowerCase().includes(q) || (r.name || "").toLowerCase().includes(q)) &&
+      (!F.role || r.role === F.role) &&
+      (!F.college || (r.college || "") === F.college) &&
+      (!F.status || r.status === F.status));
+    const box = $("#u-rows"); if (!box) return;
+    box.innerHTML = out.length ? out.map(r => `<tr>
         <td class="cell-strong">${esc(r.username)}</td><td>${esc(r.name)}</td>
         <td><span class="badge role-${esc(r.role)}">${esc(r.role_name)}</span></td>
         <td class="small">${esc(r.college || "—")}</td>
         <td class="center">${r.status === "启用" ? '<span class="badge ok">启用</span>' : '<span class="badge bad">停用</span>'}</td>
         <td class="small muted">${esc(r.last_login || "—")}</td>
-        <td class="center"><button class="btn sm" data-reset="${r.id}">重置密码</button>
-          <button class="btn sm danger" data-udel="${r.id}">删除</button></td></tr>`).join("")}</tbody>
-    </table></div>
-  </div>
-  <input type="file" id="u-file" accept=".xlsx,.xls" hidden>`;
+        <td class="center nowrap">
+          ${canReset(r) ? `<button class="btn sm" data-reset="${r.id}" data-name="${esc(r.name)}">重置密码</button>` : ""}
+          ${canDelete(r) ? `<button class="btn sm danger" data-udel="${r.id}">删除</button>` : ""}
+        </td></tr>`).join("") : `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">没有匹配的账号</td></tr>`;
+    const c = $("#u-count");
+    if (c) c.textContent = out.length === rows.length ? `共 ${rows.length} 个账号` : `筛选出 ${out.length} 个 / 全部 ${rows.length} 个`;
+  };
+  paint();
+
+  const qEl = $("#u-q");
+  if (qEl) qEl.addEventListener("input", () => { F.q = qEl.value; paint(); });
+  const bindSel = (id, key) => { const el = $(id); if (el) el.addEventListener("change", () => { F[key] = el.value; paint(); }); };
+  bindSel("#u-f-role", "role"); bindSel("#u-f-college", "college"); bindSel("#u-f-status", "status");
+  const clr = $("#u-f-clear");
+  if (clr) clr.addEventListener("click", () => { S.users = { q: "", role: "", college: "", status: "" }; renderUsers(v); });
+
+  $("#u-rows").addEventListener("click", async e => {
+    const rs = e.target.closest("[data-reset]");
+    if (rs) {
+      try {
+        const r = await api(`/api/users/${rs.dataset.reset}/reset`, { method: "POST" });
+        toast(`${rs.dataset.name || ""} 密码已重置为 ${r.password}`);
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    const dl = e.target.closest("[data-udel]");
+    if (dl) {
+      if (!confirm("删除该账号？")) return;
+      try { await api(`/api/users/${dl.dataset.udel}`, { method: "DELETE" }); toast("已删除"); await renderUsers(v); }
+      catch (err) { toast(err.message, true); }
+    }
+  });
 
   const syncBody = async dry => api("/api/users/sync-roster", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -1846,12 +1925,14 @@ async function renderUsers(v) {
       <div class="mt8">停用 ${r.disabled_count} 个：<span class="muted">${list(r.disabled, x => esc(x.username + " " + x.name))}</span></div>
       ${r.conflict_count ? `<div class="mt8" style="color:#b9554a">冲突跳过 ${r.conflict_count} 个：${list(r.conflicts, x => esc(x.username + "（" + x.role_name + "）"))}</div>` : ""}`;
   };
-  $("#u-sync-preview").addEventListener("click", async () => {
+  const prev = $("#u-sync-preview");
+  if (prev) prev.addEventListener("click", async () => {
     try { const r = await syncBody(true); syncDetail(r);
       $("#u-sync-msg").textContent = `预览：补建 ${r.created_count}、对齐 ${r.updated_count}、停用 ${r.disabled_count}`;
     } catch (e) { toast(e.message, true); }
   });
-  $("#u-sync").addEventListener("click", async () => {
+  const syncBtn = $("#u-sync");
+  if (syncBtn) syncBtn.addEventListener("click", async () => {
     try {
       const pre = await syncBody(true); syncDetail(pre);
       if (!pre.created_count && !pre.updated_count && !pre.disabled_count) return toast("账号与名册已完全一致");
@@ -1865,7 +1946,8 @@ async function renderUsers(v) {
   const dl = $("#u-college-list");
   if (dl) dl.innerHTML = ((S.sum && S.sum.colleges) || []).map(c => `<option value="${esc(c.college)}">`).join("");
 
-  $("#u-save").addEventListener("click", async () => {
+  const save = $("#u-save");
+  if (save) save.addEventListener("click", async () => {
     const body = { username: $("#u-username").value.trim(), name: $("#u-name").value.trim(),
       role: $("#u-role").value, college: $("#u-college").value.trim(),
       phone: $("#u-phone").value.trim(), status: $("#u-status").value,
@@ -1877,8 +1959,10 @@ async function renderUsers(v) {
       await renderUsers(v);
     } catch (e) { toast(e.message, true); }
   });
-  $("#u-import").addEventListener("click", () => $("#u-file").click());
-  $("#u-file").addEventListener("change", async e => {
+  const imp = $("#u-import");
+  if (imp) imp.addEventListener("click", () => $("#u-file").click());
+  const uf = $("#u-file");
+  if (uf) uf.addEventListener("change", async e => {
     const f = e.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append("file", f);
     try {
@@ -1887,17 +1971,6 @@ async function renderUsers(v) {
       await renderUsers(v);
     } catch (err) { toast(err.message, true); }
   });
-  $$("[data-reset]", v).forEach(b => b.addEventListener("click", async () => {
-    try {
-      const r = await api(`/api/users/${b.dataset.reset}/reset`, { method: "POST" });
-      toast(`已重置，密码 ${r.password}`);
-    } catch (e) { toast(e.message, true); }
-  }));
-  $$("[data-udel]", v).forEach(b => b.addEventListener("click", async () => {
-    if (!confirm("删除该账号？")) return;
-    try { await api(`/api/users/${b.dataset.udel}`, { method: "DELETE" }); toast("已删除"); await renderUsers(v); }
-    catch (e) { toast(e.message, true); }
-  }));
 }
 
 /* ------------------------------------------------ 名册管理：单条增删改 */
@@ -1943,15 +2016,16 @@ function openRosterForm(tabKey, row, onDone) {
   if (!f) return;
   const isNew = !row;
   const v0 = (k) => (row && row[k] != null ? String(row[k]) : "");
+  const isCollege = (S.me || {}).role === "college";
   const html = f.fields.map(([k, l, o = {}]) => {
-    const dis = (o.ro && !isNew) ? "disabled" : "";
+    const dis = ((o.ro && !isNew) || (isCollege && k === "college")) ? "disabled" : "";
     if (o.type === "select") {
       return `<div class="field ${o.wide ? "wide" : ""}"><label>${l}</label>
         <select class="input" data-k="${k}" ${dis}>${(o.opts || []).map(x =>
         `<option ${x === v0(k) ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>`;
     }
     return `<div class="field ${o.wide ? "wide" : ""}"><label>${l}${o.req ? " *" : ""}</label>
-      <input class="input" data-k="${k}" type="${o.type || "text"}" value="${esc(v0(k))}" ${dis}
+      <input class="input" data-k="${k}" type="${o.type || "text"}" value="${esc(isCollege && k === "college" ? ((S.me || {}).college || "") : v0(k))}" ${dis}
         placeholder="${o.ph || ""}"></div>`;
   }).join("");
   openDrawer(`${isNew ? "新增" : "编辑"}${f.title}`, `
@@ -1960,12 +2034,13 @@ function openRosterForm(tabKey, row, onDone) {
     <div class="row" style="gap:8px;margin-top:18px">
       <button class="btn primary" id="rf-save">保存</button>
       <button class="btn ghost" id="rf-cancel">取消</button>
-      ${isNew ? "" : `<button class="btn danger" id="rf-del" style="margin-left:auto">删除</button>`}
+      ${isNew || isCollege ? "" : `<button class="btn danger" id="rf-del" style="margin-left:auto">删除</button>`}
     </div>`);
 
   const collect = () => {
     const out = {};
     $$("[data-k]", $("#drawer-body")).forEach(el => { out[el.dataset.k] = el.value.trim(); });
+    if ((S.me || {}).role === "college") out.college = (S.me || {}).college || "";
     return out;
   };
   $("#rf-cancel").addEventListener("click", closeDrawer);
@@ -1993,35 +2068,49 @@ function openRosterForm(tabKey, row, onDone) {
 }
 
 async function renderRoster(v) {
-  const [ov, data] = await Promise.all([
-    api("/api/roster/overview"), api("/api/teachers"),
+  const me = (S.me && S.me.role) || "college";
+  const isCollege = me === "college";
+  const [ov, tch] = await Promise.all([
+    api("/api/roster/overview"),
+    me === "admin" ? api("/api/teachers") : Promise.resolve({ rows: [] }),
   ]);
-  const tabs = [["teachers", "教师名册"], ["informants", "学生信息员"], ["teaching", "任课关系"], ["classes", "班级台账"], ["pending", "待归集提交"]];
-  const tab = S.roster.tab || "teachers";
+  const allTabs = [["teachers", "教师名册"], ["informants", "学生信息员"], ["teaching", "任课关系"], ["classes", "班级台账"], ["pending", "待归集提交"]];
+  const tabs = me === "admin" ? allTabs : [["informants", "学生信息员"]];
+  const tab = (tabs.find(([k]) => k === (S.roster.tab || "")) || tabs[0])[0];
+  S.roster.tab = tab;
+  const fcol = [...new Set(((tch.rows || []).concat((S.sum && S.sum.colleges) || [])).map(r => r.college).filter(Boolean))].sort();
+
   v.innerHTML = `
   <div class="roster-cards">
-    <div class="roster-card"><h4>教师名册</h4><div class="n">${ov.teachers}</div><div class="d">工号、姓名、学院、职称</div></div>
-    <div class="roster-card"><h4>学生信息员名册</h4><div class="n">${ov.informants}</div>
+    ${isCollege ? `
+    <div class="roster-card"><h4>本学院信息员名册</h4><div class="n">${int(ov.informants)}</div>
       <div class="d">${ov.informants_without_account ? `其中 ${ov.informants_without_account} 人还没有账号` : "已全部生成账号"}</div></div>
-    <div class="roster-card"><h4>任课关系（可选）</h4><div class="n">${ov.teaching}</div><div class="d">教师—课程—班级对应</div></div>
-    <div class="roster-card"><h4>班级台账（可选）</h4><div class="n">${ov.classes}</div>
-      <div class="d">${ov.pending_feedback ? `另有 ${ov.pending_feedback} 条页面提交待归集` : "页面提交已全部归集"}</div></div>
+    <div class="roster-card"><h4>本学院教师名册</h4><div class="n">${int(ov.teachers)}</div><div class="d">本院任课教师（用于报表归属）</div></div>
+    <div class="roster-card"><h4>维护权限</h4><div class="d" style="margin-top:8px">可新增、编辑本学院信息员，可为其重置密码；删除信息员需督导中心或系统管理员操作。</div></div>` : `
+    <div class="roster-card"><h4>教师名册</h4><div class="n">${int(ov.teachers)}</div><div class="d">工号、姓名、学院、职称</div></div>
+    <div class="roster-card"><h4>学生信息员名册</h4><div class="n">${int(ov.informants)}</div>
+      <div class="d">${ov.informants_without_account ? `其中 ${ov.informants_without_account} 人还没有账号` : "已全部生成账号"}</div></div>
+    <div class="roster-card"><h4>任课关系（可选）</h4><div class="n">${int(ov.teaching)}</div><div class="d">教师—课程—班级对应</div></div>
+    <div class="roster-card"><h4>班级台账（可选）</h4><div class="n">${int(ov.classes)}</div>
+      <div class="d">${ov.pending_feedback ? `另有 ${ov.pending_feedback} 条页面提交待归集` : "页面提交已全部归集"}</div></div>`}
   </div>
 
   <div class="card mt18">
-    <div class="card-h"><h3>导入与生成</h3><div class="desc">基础名册必选，任课关系与班级台账可按需补充</div></div>
+    <div class="card-h"><h3>${isCollege ? "导入与账号" : "导入与生成"}</h3>
+      <div class="desc">${isCollege ? "按模板批量导入本学院信息员，新号自动开通登录账号" : "基础名册必选，任课关系与班级台账可按需补充"}</div></div>
     <div class="card-pad">
-      <ol class="steps">
+      ${me === "admin" ? `<ol class="steps">
         <li>先导入<b>教师名册</b>与<b>学生信息员名册</b>（必选）：用于归属校验、生成账号与班级通报。</li>
         <li>再到「账号管理」按名册批量生成账号（可用名册导出为账号模板，或直接填账号表）。</li>
         <li>任课关系、班级台账（可选）用于课程归属分析与按实核算班级数，可后续补。</li>
-      </ol>
-      <div class="row mt12" style="flex-wrap:wrap;gap:10px">
+      </ol>` : ""}
+      <div class="row" style="flex-wrap:wrap;gap:10px;${isCollege ? "" : "margin-top:12px"}">
+        ${me !== "admin" ? `<a class="btn sm" href="/api/informants/template.xlsx">信息员模板</a><button class="btn sm" data-imp="informants">导入${isCollege ? "本学院" : ""}信息员</button>${isCollege ? "" : `<button class="btn sm primary" id="gen-accounts">按名册生成账号</button>`}` : `
         <a class="btn sm" href="/api/teachers/template.xlsx">教师模板</a><button class="btn sm" data-imp="teachers">导入教师</button>
         <a class="btn sm" href="/api/informants/template.xlsx">信息员模板</a><button class="btn sm" data-imp="informants">导入信息员</button>
         <a class="btn sm" href="/api/teaching/template.xlsx">任课关系模板</a><button class="btn sm" data-imp="teaching">导入任课关系</button>
         <a class="btn sm" href="/api/classes/template.xlsx">班级台账模板</a><button class="btn sm" data-imp="classes">导入班级台账</button>
-        <button class="btn sm primary" id="gen-accounts">按信息员名册生成账号</button>
+        <button class="btn sm primary" id="gen-accounts">按信息员名册生成账号</button>`}
       </div>
     </div>
   </div>
@@ -2033,33 +2122,80 @@ async function renderRoster(v) {
   </div>
   <input type="file" id="r-file" accept=".xlsx,.xls" hidden>`;
 
+  const statusOpts = t => t === "teachers" ? ["在岗", "调离", "退休", "外聘"]
+    : t === "informants" ? ["在册", "休学", "退出", "毕业"] : [];
+
   const loadTab = async (t) => {
     S.roster.tab = t;
     const box = $("#roster-table");
-    const bar = `<div class="card-pad row between" style="border-bottom:1px solid var(--line-soft)">
-        <div class="small muted">${ROSTER_HINT[t] || ""}</div>
-        <button class="btn sm primary" data-new="${t}">+ 新增一条</button></div>`;
+    const hint = ROSTER_HINT[t] || "";
+    const hideCol = (t === "teaching" || t === "pending" || t === "classes");
+    const opts = statusOpts(t);
+    const bar = `<div class="card-pad" style="border-bottom:1px solid var(--line-soft)">
+        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+          <input class="input" id="r-q" style="max-width:230px" placeholder="${t === "teachers" ? "搜索工号 / 姓名" : t === "informants" ? "搜索学号 / 姓名 / 班级" : "搜索"}">
+          ${(hideCol || isCollege) ? "" : `<select class="input" id="r-f-college" style="max-width:190px"><option value="">全部学院</option>${fcol.map(c => `<option>${esc(c)}</option>`).join("")}</select>`}
+          ${opts.length ? `<select class="input" id="r-f-status" style="max-width:130px"><option value="">全部状态</option>${opts.map(o => `<option>${esc(o)}</option>`).join("")}</select>` : ""}
+          <button class="btn sm ghost" id="r-f-clear">清空筛选</button>
+          <span class="small muted" id="r-count"></span>
+          <button class="btn sm primary" data-new="${t}" style="margin-left:auto">+ 新增一条</button>
+        </div>
+        <div class="small muted mt8">${hint}</div>
+      </div>`;
+
+    const tbl = (head, bodyId, cols) => `<div class="table-wrap"><table class="data"><thead><tr>${head}</tr></thead><tbody id="${bodyId}">${cols}</tbody></table></div>`;
+
+    const paint = (data, filterFn, renderRows, emptyText, ncol) => {
+      const q = ($("#r-q") && $("#r-q").value || "").trim().toLowerCase();
+      const fcolv = $("#r-f-college") ? $("#r-f-college").value : "";
+      const fst = $("#r-f-status") ? $("#r-f-status").value : "";
+      const out = data.filter(r => filterFn(r, q, fcolv, fst));
+      const body = $("#roster-body");
+      if (body) body.innerHTML = out.length ? renderRows(out) : `<tr><td colspan="${ncol}" class="muted" style="text-align:center;padding:24px">${emptyText}</td></tr>`;
+      const c = $("#r-count");
+      if (c) c.textContent = out.length === data.length ? `共 ${data.length} 条` : `筛选出 ${out.length} 条 / 全部 ${data.length} 条`;
+    };
+
     try {
       if (t === "teachers") {
         const d = await api("/api/teachers");
-        box.innerHTML = bar + `<table class="data"><thead><tr><th>工号</th><th>姓名</th><th>学院</th><th>职称</th><th class="center">状态</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
-          ${d.rows.length ? d.rows.map(r => `<tr><td class="cell-strong">${esc(r.tid)}</td><td>${esc(r.name)}</td><td class="small">${esc(r.college)}</td><td class="small">${esc(r.title || "—")}</td><td class="center small">${esc(r.status)}</td><td class="center nowrap"><button class="btn sm" data-edit="teachers" data-key="${esc(r.tid)}">编辑</button> <button class="btn sm danger" data-del="teachers" data-key="${esc(r.tid)}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有教师名册</td></tr>`}
-        </tbody></table>`;
+        const data = d.rows || [];
+        box.innerHTML = bar + tbl("<th>工号</th><th>姓名</th><th>学院</th><th>职称</th><th class='center'>状态</th><th class='center' style='width:140px'>操作</th>", "roster-body", "");
+        const draw = (arr) => arr.map(r => `<tr><td class="cell-strong">${esc(r.tid)}</td><td>${esc(r.name)}</td><td class="small">${esc(r.college)}</td><td class="small">${esc(r.title || "—")}</td><td class="center small">${esc(r.status)}</td><td class="center nowrap"><button class="btn sm" data-edit="teachers" data-key="${esc(r.tid)}">编辑</button> <button class="btn sm danger" data-del="teachers" data-key="${esc(r.tid)}">删除</button></td></tr>`).join("");
+        const doPaint = () => paint(data, (r, q, c, s) => (!q || (r.tid + r.name + (r.college || "")).toLowerCase().includes(q)) && (!c || r.college === c) && (!s || r.status === s), draw, "没有匹配的教师", 6);
+        doPaint();
+        ["r-q"].forEach(id => { const el = $("#" + id); if (el) el.addEventListener("input", doPaint); });
+        ["r-f-college", "r-f-status"].forEach(id => { const el = $("#" + id); if (el) el.addEventListener("change", doPaint); });
+        const cl = $("#r-f-clear"); if (cl) cl.addEventListener("click", () => { $("#r-q").value = ""; $("#r-f-college").value = ""; $("#r-f-status").value = ""; doPaint(); });
       } else if (t === "informants") {
         const d = await api("/api/informants");
-        box.innerHTML = bar + `<table class="data"><thead><tr><th>学号</th><th>姓名</th><th>学院</th><th>班级</th><th class="center">状态</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
-          ${d.rows.length ? d.rows.map(r => `<tr><td class="cell-strong">${esc(r.sid)}</td><td>${esc(r.name)}</td><td class="small">${esc(r.college)}</td><td class="small">${esc(r.class_name || "—")}</td><td class="center small">${esc(r.status)}</td><td class="center nowrap"><button class="btn sm" data-edit="informants" data-key="${esc(r.sid)}">编辑</button> <button class="btn sm danger" data-del="informants" data-key="${esc(r.sid)}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有信息员名册</td></tr>`}
-        </tbody></table>`;
+        const data = d.rows || [];
+        box.innerHTML = bar + tbl("<th>学号</th><th>姓名</th><th>学院</th><th>班级</th><th class='center'>状态</th><th class='center' style='width:210px'>操作</th>", "roster-body", "");
+        const draw = (arr) => arr.map(r => `<tr><td class="cell-strong">${esc(r.sid)}</td><td>${esc(r.name)}</td><td class="small">${esc(r.college)}</td><td class="small">${esc(r.class_name || "—")}</td><td class="center small">${esc(r.status)}</td><td class="center nowrap"><button class="btn sm" data-edit="informants" data-key="${esc(r.sid)}">编辑</button> <button class="btn sm" data-rpw="${esc(r.sid)}" data-name="${esc(r.name)}">重置密码</button>${isCollege ? "" : ` <button class="btn sm danger" data-del="informants" data-key="${esc(r.sid)}">删除</button>`}</td></tr>`).join("");
+        const doPaint = () => paint(data, (r, q, c, s) => (!q || (r.sid + r.name + (r.class_name || "") + (r.college || "")).toLowerCase().includes(q)) && (!c || r.college === c) && (!s || r.status === s), draw, "没有匹配的信息员", 6);
+        doPaint();
+        const qe = $("#r-q"); if (qe) qe.addEventListener("input", doPaint);
+        ["r-f-college", "r-f-status"].forEach(id => { const el = $("#" + id); if (el) el.addEventListener("change", doPaint); });
+        const cl = $("#r-f-clear"); if (cl) cl.addEventListener("click", () => { $("#r-q").value = ""; $("#r-f-college").value = ""; $("#r-f-status").value = ""; doPaint(); });
       } else if (t === "teaching") {
         const d = await api("/api/teaching");
-        box.innerHTML = bar + `<table class="data"><thead><tr><th>工号</th><th>教师</th><th>课程</th><th>班级</th><th>学期</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
-          ${d.rows.length ? d.rows.map(r => `<tr><td>${esc(r.tid)}</td><td>${esc(r.teacher)}</td><td class="cell-strong">${esc(r.course)}</td><td class="small">${esc(r.class_name)}</td><td class="small muted">${esc(r.term || "—")}</td><td class="center nowrap"><button class="btn sm" data-edit="teaching" data-key="${r.id}">编辑</button> <button class="btn sm danger" data-del="teaching" data-key="${r.id}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有任课关系</td></tr>`}
-        </tbody></table>`;
+        const data = d.rows || [];
+        box.innerHTML = bar + tbl("<th>工号</th><th>教师</th><th>课程</th><th>班级</th><th>学期</th><th class='center' style='width:120px'>操作</th>", "roster-body", "");
+        const draw = (arr) => arr.map(r => `<tr><td>${esc(r.tid)}</td><td>${esc(r.teacher)}</td><td class="cell-strong">${esc(r.course)}</td><td class="small">${esc(r.class_name)}</td><td class="small muted">${esc(r.term || "—")}</td><td class="center nowrap"><button class="btn sm" data-edit="teaching" data-key="${r.id}">编辑</button> <button class="btn sm danger" data-del="teaching" data-key="${r.id}">删除</button></td></tr>`).join("");
+        const doPaint = () => paint(data, (r, q) => !q || (r.tid + r.teacher + r.course + r.class_name).toLowerCase().includes(q), draw, "没有匹配的任课关系", 6);
+        doPaint();
+        const qe = $("#r-q"); if (qe) qe.addEventListener("input", doPaint);
+        const cl = $("#r-f-clear"); if (cl) cl.addEventListener("click", () => { $("#r-q").value = ""; doPaint(); });
       } else if (t === "classes") {
         const d = await api("/api/classes");
-        box.innerHTML = bar + `<table class="data"><thead><tr><th>学院</th><th>班级</th><th>班主任</th><th>信息员</th><th class="num">人数</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
-          ${d.rows.length ? d.rows.map(r => `<tr><td class="small">${esc(r.college)}</td><td class="cell-strong">${esc(r.class_name)}</td><td>${esc(r.head_teacher || "—")}</td><td class="small">${esc(r.informant_name || r.informant_sid || "—")}</td><td class="num">${r.students || "—"}</td><td class="center nowrap"><button class="btn sm" data-edit="classes" data-key="${r.id}">编辑</button> <button class="btn sm danger" data-del="classes" data-key="${r.id}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有班级台账</td></tr>`}
-        </tbody></table>`;
+        const data = d.rows || [];
+        box.innerHTML = bar + tbl("<th>学院</th><th>班级</th><th>班主任</th><th>信息员</th><th class='num'>人数</th><th class='center' style='width:120px'>操作</th>", "roster-body", "");
+        const draw = (arr) => arr.map(r => `<tr><td class="small">${esc(r.college)}</td><td class="cell-strong">${esc(r.class_name)}</td><td>${esc(r.head_teacher || "—")}</td><td class="small">${esc(r.informant_name || r.informant_sid || "—")}</td><td class="num">${r.students || "—"}</td><td class="center nowrap"><button class="btn sm" data-edit="classes" data-key="${r.id}">编辑</button> <button class="btn sm danger" data-del="classes" data-key="${r.id}">删除</button></td></tr>`).join("");
+        const doPaint = () => paint(data, (r, q, c) => (!q || (r.college + r.class_name + (r.head_teacher || "")).toLowerCase().includes(q)) && (!c || r.college === c), draw, "没有匹配的班级", 6);
+        doPaint();
+        const qe = $("#r-q"); if (qe) qe.addEventListener("input", doPaint);
+        const cs = $("#r-f-college"); if (cs) cs.addEventListener("change", doPaint);
+        const cl = $("#r-f-clear"); if (cl) cl.addEventListener("click", () => { $("#r-q").value = ""; if ($("#r-f-college")) $("#r-f-college").value = ""; doPaint(); });
       } else {
         const d = await api("/api/feedback/pending");
         box.innerHTML = `
@@ -2091,6 +2227,15 @@ async function renderRoster(v) {
   if (!v.dataset.rosterBound) {
     v.dataset.rosterBound = "1";
     v.addEventListener("click", async (e) => {
+      const rp = e.target.closest("[data-rpw]");
+      if (rp) {
+        if (!confirm(`将「${rp.dataset.name || rp.dataset.rpw}」的登录密码重置为学号 ${rp.dataset.rpw}？`)) return;
+        try {
+          const r = await api(`/api/informants/${encodeURIComponent(rp.dataset.rpw)}/reset-password`, { method: "POST" });
+          toast(r.account_created ? `已开通账号，初始密码 ${r.password}` : `密码已重置为 ${r.password}，首次登录需改密`);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
       const ed = e.target.closest("[data-edit]");
       if (ed) {
         try {
@@ -2124,7 +2269,8 @@ async function renderRoster(v) {
     S.roster.importTarget = b.dataset.imp;
     $("#r-file").click();
   }));
-  $("#r-file").addEventListener("change", async e => {
+  const rf = $("#r-file");
+  if (rf) rf.addEventListener("change", async e => {
     const f = e.target.files[0]; if (!f) return;
     const target = S.roster.importTarget;
     const fd = new FormData(); fd.append("file", f);
@@ -2137,7 +2283,8 @@ async function renderRoster(v) {
       await renderRoster(v);
     } catch (err) { toast(err.message, true); }
   });
-  $("#gen-accounts").addEventListener("click", async () => {
+  const gen = $("#gen-accounts");
+  if (gen) gen.addEventListener("click", async () => {
     try {
       const pre = await api("/api/users/sync-roster", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dry_run: true }) });
