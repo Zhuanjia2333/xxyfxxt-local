@@ -1768,6 +1768,8 @@ async function renderUsers(v) {
   const d = await api("/api/users");
   const rows = d.rows || [];
   const roles = d.roles || {};
+  let ov = { informants: 0, users: {}, informants_without_account: 0, accounts_not_in_roster: 0 };
+  try { ov = await api("/api/roster/overview"); } catch (e) { /* 忽略 */ }
   v.innerHTML = `
   <div class="roster-cards">
     <div class="roster-card"><h4>账号总数</h4><div class="n">${rows.length}</div>
@@ -1776,6 +1778,25 @@ async function renderUsers(v) {
       <div class="row mt12"><a class="btn sm" href="/api/users/template.xlsx">下载模板</a>
         <button class="btn sm primary" id="u-import">导入账号</button></div></div>
     <div class="roster-card"><h4>安全提示</h4><div class="d" style="margin-top:8px">首次登录强制改密；忘记密码可在此重置为账号（管理员重置为 admin123）。</div></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>与名册同步</h3>
+      <div class="desc">名册在册 → 账号：缺号自动补建（初始密码＝学号）、姓名与学院对齐、离册账号停用</div></div>
+    <div class="card-pad">
+      <div class="row" style="gap:26px;flex-wrap:wrap;font-size:13px">
+        <span>名册在册 <b>${int(ov.informants)}</b> 人</span>
+        <span>信息员账号 <b>${int((ov.users || {}).informant || 0)}</b> 个</span>
+        <span>缺账号 <b style="color:${ov.informants_without_account ? "#b9554a" : "var(--ink-2)"}">${int(ov.informants_without_account)}</b> 人</span>
+        <span>名册外启用账号 <b>${int(ov.accounts_not_in_roster)}</b> 个</span>
+      </div>
+      <div class="row mt12" style="gap:10px;flex-wrap:wrap">
+        <button class="btn sm" id="u-sync-preview">预览差异</button>
+        <button class="btn sm primary" id="u-sync">一键同步</button>
+        <span class="small muted" id="u-sync-msg">先预览再同步更稳妥；学号与非信息员账号冲突时会跳过</span>
+      </div>
+      <div class="small mt12" id="u-sync-detail"></div>
+    </div>
   </div>
 
   <div class="card mt18">
@@ -1813,6 +1834,33 @@ async function renderUsers(v) {
     </table></div>
   </div>
   <input type="file" id="u-file" accept=".xlsx,.xls" hidden>`;
+
+  const syncBody = async dry => api("/api/users/sync-roster", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(dry ? { dry_run: true } : {}) });
+  const syncDetail = r => {
+    const el = $("#u-sync-detail"); if (!el) return;
+    const list = (arr, fn) => arr.length ? arr.slice(0, 12).map(fn).join("；") + (arr.length > 12 ? " …" : "") : "无";
+    el.innerHTML = `<div>补建 ${r.created_count} 个：<span class="muted">${list(r.created, x => esc(x.username + " " + x.name))}</span></div>
+      <div class="mt8">对齐 ${r.updated_count} 个：<span class="muted">${list(r.updated, x => esc(x.username + " " + x.name))}</span></div>
+      <div class="mt8">停用 ${r.disabled_count} 个：<span class="muted">${list(r.disabled, x => esc(x.username + " " + x.name))}</span></div>
+      ${r.conflict_count ? `<div class="mt8" style="color:#b9554a">冲突跳过 ${r.conflict_count} 个：${list(r.conflicts, x => esc(x.username + "（" + x.role_name + "）"))}</div>` : ""}`;
+  };
+  $("#u-sync-preview").addEventListener("click", async () => {
+    try { const r = await syncBody(true); syncDetail(r);
+      $("#u-sync-msg").textContent = `预览：补建 ${r.created_count}、对齐 ${r.updated_count}、停用 ${r.disabled_count}`;
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#u-sync").addEventListener("click", async () => {
+    try {
+      const pre = await syncBody(true); syncDetail(pre);
+      if (!pre.created_count && !pre.updated_count && !pre.disabled_count) return toast("账号与名册已完全一致");
+      if (!confirm(`将补建 ${pre.created_count} 个、对齐 ${pre.updated_count} 个、停用 ${pre.disabled_count} 个账号，确认执行？`)) return;
+      const r = await syncBody(false);
+      toast(`同步完成：补建 ${r.created_count}、对齐 ${r.updated_count}、停用 ${r.disabled_count}`);
+      await renderUsers(v);
+    } catch (e) { toast(e.message, true); }
+  });
 
   const dl = $("#u-college-list");
   if (dl) dl.innerHTML = ((S.sum && S.sum.colleges) || []).map(c => `<option value="${esc(c.college)}">`).join("");
@@ -2082,25 +2130,24 @@ async function renderRoster(v) {
     const fd = new FormData(); fd.append("file", f);
     try {
       const r = await api(`/api/${target}/import`, { method: "POST", body: fd });
-      toast(`导入完成：${r.ok} 条${r.error_count ? `，跳过 ${r.error_count}` : ""}`);
+      const extra = (r.accounts_created != null)
+        ? `；账号：新建 ${r.accounts_created}、对齐 ${r.accounts_updated || 0}、停用 ${r.accounts_disabled || 0}`
+        : "";
+      toast(`导入完成：${r.ok} 条${r.error_count ? `，跳过 ${r.error_count}` : ""}${extra}`);
       await renderRoster(v);
     } catch (err) { toast(err.message, true); }
   });
   $("#gen-accounts").addEventListener("click", async () => {
     try {
-      const d = await api("/api/informants");
-      const users = await api("/api/users");
-      const have = new Set(users.rows.map(u => u.username));
-      const todo = d.rows.filter(r => !have.has(r.sid));
-      if (!todo.length) return toast("名册中的信息员都已生成账号");
-      if (!confirm(`将为 ${todo.length} 名信息员生成账号（账号=学号，初始密码=学号）？`)) return;
-      let ok = 0;
-      for (const r of todo) {
-        await api("/api/users", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username: r.sid, name: r.name, role: "informant", college: r.college }) });
-        ok += 1;
-      }
-      toast(`已生成 ${ok} 个信息员账号`);
+      const pre = await api("/api/users/sync-roster", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dry_run: true }) });
+      const msg = `名册同步：补建 ${pre.created_count} 个、对齐 ${pre.updated_count} 个、停用 ${pre.disabled_count} 个`
+        + (pre.conflict_count ? `，${pre.conflict_count} 个学号与非信息员账号冲突已跳过` : "");
+      if (!pre.created_count && !pre.updated_count && !pre.disabled_count) return toast("账号与名册已完全一致");
+      if (!confirm(msg + "。确认执行？")) return;
+      const r = await api("/api/users/sync-roster", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}) });
+      toast(`同步完成：补建 ${r.created_count}、对齐 ${r.updated_count}、停用 ${r.disabled_count}`);
       await renderRoster(v);
     } catch (e) { toast(e.message, true); }
   });

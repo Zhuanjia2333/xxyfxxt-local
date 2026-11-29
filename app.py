@@ -944,9 +944,15 @@ def create_informant():
         return jsonify({"error": "学号与姓名必填"}), 400
     if store.get_informant(sid):
         return jsonify({"error": f"学号 {sid} 已存在"}), 409
+    status = d.get("status") or "在册"
     store.upsert_informant(sid, name, d.get("college", ""), d.get("class_name", ""),
-                           d.get("status") or "在册", d.get("phone", ""), d.get("note", ""))
-    return jsonify({"ok": True, "sid": sid})
+                           status, d.get("phone", ""), d.get("note", ""))
+    acc = None
+    if status == "在册" and not store.get_user(sid):
+        store.upsert_user(sid, name, "informant", d.get("college", ""), "", "启用",
+                          auth.hashpw(sid), 1)
+        acc = sid
+    return jsonify({"ok": True, "sid": sid, "account_created": acc})
 
 
 @app.put("/api/informants/<sid>")
@@ -991,7 +997,12 @@ def import_informants():
     for r in rows:
         store.upsert_informant(r["sid"], r["name"], r["college"], r["class_name"], r["status"],
                                r["phone"], r["note"])
-    return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs)})
+    synced = _sync_roster_accounts(False)
+    return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs),
+                    "accounts_created": synced["created_count"],
+                    "accounts_updated": synced["updated_count"],
+                    "accounts_disabled": synced["disabled_count"],
+                    "accounts_conflict": synced["conflict_count"]})
 
 
 @app.get("/api/teaching")
@@ -1121,17 +1132,74 @@ def roster_overview():
     informants = store.list_informants()
     teaching = store.list_teaching()
     classes = store.list_classes()
-    no_account = [i["sid"] for i in informants if not any(u["username"] == i["sid"] for u in users)]
+    active_sids = {(i["sid"] or "").strip() for i in informants if (i.get("status") or "在册") == "在册"}
+    no_account = sorted(s for s in active_sids if not any(u["username"] == s for u in users))
+    extra = sorted(u["username"] for u in users
+                   if u["role"] == "informant" and u.get("status") == "启用" and u["username"] not in active_sids)
     return jsonify({
         "users": {"total": len(users),
                   "admin": sum(1 for u in users if u["role"] == "admin"),
-                  "operator": sum(1 for u in users if u["role"] == "operator"),
+                  "supervisor": sum(1 for u in users if u["role"] == "supervisor"),
+                  "college": sum(1 for u in users if u["role"] == "college"),
                   "informant": sum(1 for u in users if u["role"] == "informant")},
         "teachers": len(teachers), "informants": len(informants),
         "teaching": len(teaching), "classes": len(classes),
         "informants_without_account": len(no_account),
+        "accounts_not_in_roster": len(extra),
         "pending_feedback": len(store.list_feedback(status="待归集")),
     })
+
+
+def _sync_roster_accounts(dry_run=False):
+    """名册 → 账号 彻底同步：缺号补建（初始密码=学号）、姓名学院对齐、离册账号停用。"""
+    informants = store.list_informants()
+    users = store.list_users()
+    by_name = {u["username"]: u for u in users}
+    created, updated, disabled, conflicts = [], [], [], []
+    active = []
+    for i in informants:
+        sid = (i.get("sid") or "").strip()
+        if not sid or (i.get("status") or "在册") != "在册":
+            continue
+        active.append(i)
+        u = by_name.get(sid)
+        if not u:
+            created.append({"username": sid, "name": i.get("name") or "", "college": i.get("college") or ""})
+            continue
+        if u["role"] != "informant":
+            conflicts.append({"username": sid, "role": u["role"], "role_name": auth.ROLES.get(u["role"], u["role"])})
+            continue
+        if (u.get("name") or "") != (i.get("name") or "") or (u.get("college") or "") != (i.get("college") or ""):
+            updated.append({"username": sid, "name": i.get("name") or "", "college": i.get("college") or ""})
+    if active:      # 名册为空时不做停用，避免误伤
+        active_sids = {i["sid"] for i in active}
+        for u in users:
+            if u["role"] == "informant" and u.get("status") == "启用" and u["username"] not in active_sids:
+                disabled.append({"username": u["username"], "name": u.get("name") or ""})
+
+    if not dry_run:
+        for c in created:
+            store.upsert_user(c["username"], c["name"], "informant", c["college"], "", "启用",
+                              auth.hashpw(c["username"]), 1)
+        for c in updated:
+            u = by_name[c["username"]]
+            store.upsert_user(c["username"], c["name"], "informant", c["college"],
+                              u.get("phone") or "", u.get("status") or "启用")
+        for d in disabled:
+            u = by_name[d["username"]]
+            store.upsert_user(u["username"], u.get("name") or "", "informant", u.get("college") or "",
+                              u.get("phone") or "", "停用")
+    return {"dry_run": dry_run, "created": created, "updated": updated,
+            "disabled": disabled, "conflicts": conflicts,
+            "roster_active": len(active), "accounts": len(users),
+            "created_count": len(created), "updated_count": len(updated),
+            "disabled_count": len(disabled), "conflict_count": len(conflicts)}
+
+
+@app.post("/api/users/sync-roster")
+def sync_roster():
+    d = request.get_json(silent=True) or {}
+    return jsonify(_sync_roster_accounts(bool(d.get("dry_run"))))
 
 
 # ------------------------------------------------------------------ 页面提交与归集
