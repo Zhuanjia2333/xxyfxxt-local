@@ -1094,7 +1094,7 @@ function tickerHtml() {
   const one = rows.map(n => `<span class="tick${n.urgent ? " urgent" : ""}">${n.urgent ? '<b>加急</b>' : ""}${esc(n.title)}</span>`).join('<i class="tick-sep"></i>');
   return `<div class="ticker" id="ov-ticker" title="点击查看全部公告">
     <span class="t-label">公告</span>
-    <div class="t-view"><div class="t-run">${one}<i class="tick-sep"></i>${one}</div></div>
+    <div class="t-view"><div class="t-run"><span class="t-half">${one}</span><span class="t-half">${one}</span></div></div>
     <span class="t-more">全部 ›</span></div>`;
 }
 

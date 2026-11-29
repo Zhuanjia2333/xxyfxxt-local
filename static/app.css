@@ -332,6 +332,7 @@ table.data tfoot td{padding:10px 12px;font-weight:600;background:#f7f9fc;border-
 .ticker .t-run{display:inline-flex;align-items:center;gap:24px;white-space:nowrap;will-change:transform;animation:tscroll 42s linear infinite}
 .ticker:hover .t-run{animation-play-state:paused}
 @keyframes tscroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.ticker .t-half{display:inline-flex;align-items:center;gap:24px;padding-right:260px}
 .ticker .tick{font-size:13.5px;color:#22364a}
 .ticker .tick.urgent{color:#9d2b25;font-weight:600}
 .ticker .tick b{display:inline-block;font-size:11px;background:#fbe9e7;color:#b23a3a;border-radius:4px;padding:1px 6px;margin-right:6px;font-weight:700}
