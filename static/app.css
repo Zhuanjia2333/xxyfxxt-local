@@ -292,3 +292,15 @@ table.data tfoot td{padding:10px 12px;font-weight:600;background:#f7f9fc;border-
 .steps li{position:relative;padding:0 0 14px 30px;font-size:12.5px;color:var(--ink-2);line-height:1.8}
 .steps li:before{counter-increment:s;content:counter(s);position:absolute;left:0;top:1px;width:20px;height:20px;border-radius:50%;
   background:#e8f0f8;color:#1F4E79;font-size:11px;display:flex;align-items:center;justify-content:center}
+
+/* ---- 可搜索下拉（能选能写） ---- */
+.combo{position:relative}
+.combo .input{padding-right:26px}
+.combo-caret{position:absolute;right:10px;top:50%;width:0;height:0;margin-top:-2px;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid #8a99a8;pointer-events:none}
+.combo-list{position:absolute;z-index:200;top:calc(100% + 4px);left:0;right:0;background:#fff;border:1px solid var(--line,#d8e0e8);
+  border-radius:8px;box-shadow:0 10px 24px rgba(22,45,70,.12);max-height:248px;overflow:auto}
+.combo-item{padding:7px 11px;font-size:13px;color:#22364a;cursor:pointer;border-bottom:1px solid var(--line-soft,#eef2f6)}
+.combo-item:last-of-type{border-bottom:none}
+.combo-item:hover,.combo-item.on{background:#eef4fb;color:var(--navy,#1F4E79)}
+.combo-item .sub{color:#8a99a8;font-size:12px;margin-left:6px}
+.combo-empty{padding:8px 11px;font-size:12px;color:#8a99a8;background:#fafcfe}

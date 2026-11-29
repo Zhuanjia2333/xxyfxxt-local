@@ -69,9 +69,13 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             sid TEXT, sname TEXT, college TEXT, class_name TEXT,
             teacher TEXT, teacher_id TEXT, course TEXT, class_time TEXT,
-            content TEXT, submit_time TEXT, status TEXT DEFAULT '待归集',
+            class_place TEXT, content TEXT, submit_time TEXT, status TEXT DEFAULT '待归集',
             batch_id INTEGER, created_at TEXT);
         """)
+        # 老库补列（SQLite 的 ALTER TABLE 不支持 IF NOT EXISTS）
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(feedback)").fetchall()}
+        if "class_place" not in cols:
+            c.execute("ALTER TABLE feedback ADD COLUMN class_place TEXT")
 
 
 def add_batch(name, term, source_name, stored_path, config, metrics):
@@ -367,10 +371,12 @@ def delete_class(row_id):
 def add_feedback(row: dict):
     with conn() as c:
         cur = c.execute("INSERT INTO feedback(sid,sname,college,class_name,teacher,teacher_id,course,"
-                        "class_time,content,submit_time,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "class_time,class_place,content,submit_time,status,created_at)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (row.get("sid"), row.get("sname"), row.get("college"), row.get("class_name"),
                          row.get("teacher"), row.get("teacher_id"), row.get("course"),
-                         row.get("class_time"), row.get("content"), row.get("submit_time"),
+                         row.get("class_time"), row.get("class_place"),
+                         row.get("content"), row.get("submit_time"),
                          "待归集", time.strftime("%Y-%m-%d %H:%M:%S")))
         return cur.lastrowid
 

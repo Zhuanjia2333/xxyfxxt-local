@@ -315,7 +315,8 @@ def upload():
         return jsonify({"error": "仅支持 .xls / .xlsx 文件"}), 400
     term = (request.form.get("term") or "").strip()
     stamp = time.strftime("%Y%m%d%H%M%S")
-    path = os.path.join(store.UPLOADS, f"{stamp}_{re.sub(r'[^\w\u4e00-\u9fa5.-]', '_', f.filename)}")
+    safe_name = re.sub(r"[^\w\u4e00-\u9fa5.-]", "_", f.filename)
+    path = os.path.join(store.UPLOADS, f"{stamp}_{safe_name}")
     f.save(path)
     cfg = ai.load_config()
     try:
@@ -412,6 +413,7 @@ def records(bid):
             "college": r.college, "name": r["信息员姓名"], "sid": r["信息员学号"],
             "college_from": r["college_from"],
             "teacher": r["任课教师姓名"], "course": r["课程"], "class_time": r["上课时间"],
+            "class_place": (str(r["上课地点"]) if "上课地点" in view.columns and not pd.isna(r.get("上课地点")) else ""),
             "submit_time": str(r["提交时间"])[:19],
             "gap": None if pd.isna(r.gap) else _num(r.gap),
             "nchar": int(r.nchar), "cats": r.catstr, "score": int(r.score), "grade": r.grade,
@@ -1055,6 +1057,7 @@ def collect_feedback():
         "学生信息员学院": r["college"], "任课教师姓名": r["teacher"],
         "任课教师工号": r["teacher_id"], "任课教师单位": r["college"],
         "课程": r["course"], "上课时间": r["class_time"],
+        "上课地点": r.get("class_place") or "",
         "评价内容（主观题）": r["content"], "提交时间": r["submit_time"], "回复内容": "无",
     } for r in rows])
     stamp = time.strftime("%Y%m%d%H%M%S")
@@ -1164,49 +1167,152 @@ def my_summary():
 
 @app.get("/api/my/records")
 def my_records():
+    """信息员本人逐条评教明细（含评价原文，仅本人可见）。"""
     sid = g.user["username"]
     df = _all_records_df()
     if df.empty:
-        return jsonify({"rows": [], "total": 0})
-    mine = df[df["信息员学号"] == sid].sort_values("submit_dt", ascending=False)
+        return jsonify({"rows": [], "total": 0, "page": 1, "size": 20})
+    mine = df[df["信息员学号"] == sid].sort_values("submit_dt", ascending=False, na_position="last")
     page = max(1, int(request.args.get("page") or 1))
-    size = min(100, max(5, int(request.args.get("size") or 20)))
+    size = min(200, max(5, int(request.args.get("size") or 20)))
     sub = mine.iloc[(page - 1) * size: page * size]
+    has_text = "评价内容（主观题）" in mine.columns
+    has_place = "上课地点" in mine.columns
     rows = []
     for _, r in sub.iterrows():
-        text = str(r["评价内容（主观题）"] if "评价内容（主观题）" in mine.columns else "")
+        text = str(r["评价内容（主观题）"]) if has_text and pd.notna(r.get("评价内容（主观题）")) else ""
+        place = str(r["上课地点"]) if has_place and pd.notna(r.get("上课地点")) else ""
+        ay = str(r.get("学年") or "")
+        tm = str(r.get("学期段") or "")
         rows.append({
-            "course": r["课程"], "teacher": r["任课教师姓名"] if "任课教师姓名" in mine.columns else "",
-            "class_time": r["上课时间"], "submit_time": r["submit_dt"].strftime("%Y-%m-%d %H:%M") if pd.notna(r["submit_dt"]) else "",
-            "valid": r["valid"], "reason": r["main_reason"], "score": _num(r["score"]),
-            "grade": r["grade"], "chars": int(r["chars"]) if "chars" in mine.columns else None,
-            "excerpt": (text[:16] + "…") if len(text) > 16 else text,
+            "course": r.get("课程") or "",
+            "teacher": r.get("任课教师姓名") or "",
+            "class_time": r.get("上课时间") or "",
+            "class_place": place,
+            "term": (f"{ay}学年{tm}" if ay else ""),
+            "submit_time": r["submit_dt"].strftime("%Y-%m-%d %H:%M") if pd.notna(r["submit_dt"]) else "",
+            "valid": r["valid"], "reason": r["main_reason"], "main_reason": r["main_reason"],
+            "score": _num(r["score"]), "grade": r["grade"],
+            "nchar": int(r["nchar"]) if "nchar" in mine.columns and pd.notna(r.get("nchar")) else len(text.strip()),
+            "chars": int(r["chars"]) if "chars" in mine.columns and pd.notna(r.get("chars")) else len(text.strip()),
+            "text": text,
+            "status": "已判定",
         })
-    return jsonify({"rows": rows, "total": int(len(mine)), "page": page, "size": size})
+    for f in store.list_feedback(sid=sid):
+        rows.append({
+            "course": f.get("course") or "", "teacher": f.get("teacher") or "",
+            "class_time": f.get("class_time") or "", "class_place": f.get("class_place") or "",
+            "term": "待归集", "submit_time": (f.get("submit_time") or "")[:16],
+            "valid": "", "reason": "", "main_reason": "", "score": None, "grade": "",
+            "nchar": len((f.get("content") or "").strip()),
+            "chars": len((f.get("content") or "").strip()),
+            "text": f.get("content") or "", "status": f.get("status") or "待归集",
+        })
+    return jsonify({"rows": rows, "total": int(len(mine)) + len(store.list_feedback(sid=sid)),
+                    "page": page, "size": size})
+
+
+@app.get("/api/my/options")
+def my_options():
+    """评教表单的下拉候选：课程、教师、上课时间、上课地点（含历史提交自动累积）。"""
+    df = _all_records_df()
+    courses, times, places = {}, {}, {}
+
+    def _bump(bag, v):
+        s = str(v or "").strip()
+        if s and s.lower() not in ("nan", "none"):
+            bag[s] = bag.get(s, 0) + 1
+
+    course_teacher = {}
+    if not df.empty:
+        if "课程" in df.columns:
+            for v in df["课程"].dropna():
+                _bump(courses, v)
+        if "上课时间" in df.columns:
+            for v in df["上课时间"].dropna():
+                _bump(times, v)
+        if "上课地点" in df.columns:
+            for v in df["上课地点"].dropna():
+                _bump(places, v)
+        if "课程" in df.columns and "任课教师姓名" in df.columns:
+            for c, t in zip(df["课程"], df["任课教师姓名"]):
+                c, t = str(c or "").strip(), str(t or "").strip()
+                if c and t and t.lower() != "nan":
+                    course_teacher.setdefault(c, set()).add(t)
+    for row in store.list_teaching():
+        _bump(courses, row.get("course"))
+    for row in store.list_feedback():
+        _bump(times, row.get("class_time"))
+        _bump(places, row.get("class_place"))
+        _bump(courses, row.get("course"))
+
+    teachers = [{"n": t.get("name") or "", "t": t.get("tid") or "", "c": t.get("college") or ""}
+                for t in store.list_teachers()
+                if (t.get("status") or "在岗") != "停用" and (t.get("name") or "").strip()]
+
+    def _top(bag, limit):
+        return [k for k, _ in sorted(bag.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]]
+
+    return jsonify({
+        "courses": _top(courses, 400),
+        "times": _top(times, 300),
+        "places": _top(places, 300),
+        "teachers": teachers,
+        "course_teacher": {c: sorted(v) for c, v in course_teacher.items()},
+    })
+
+
+def _nm(s):
+    return re.sub(r"[\s·.．\-—_]", "", str(s or ""))
+
+
+def _match_teacher_id(name, college=""):
+    """按教师姓名自动匹配工号：先全等，再互相包含；同学院优先。匹配不到返回空。"""
+    key = _nm((name or "").strip())
+    if not key:
+        return ""
+    pool = [t for t in store.list_teachers() if (t.get("name") or "").strip()]
+    exact = [t for t in pool if _nm(t["name"]) == key]
+    cand = exact or [t for t in pool if key in _nm(t["name"]) or _nm(t["name"]) in key]
+    if not cand:
+        return ""
+    if college:
+        same = [t for t in cand if (t.get("college") or "") == college]
+        if same:
+            return same[0]["tid"]
+    return cand[0]["tid"]
 
 
 @app.post("/api/my/feedback")
 def submit_feedback():
     u = g.user
     d = request.get_json(force=True) or {}
-    need = ["course", "teacher", "class_time", "content"]
+    need = ["course", "teacher", "class_time", "class_place", "content"]
     miss = [k for k in need if not (d.get(k) or "").strip()]
     if miss:
-        return jsonify({"error": "请填写课程、任课教师、上课时间和评价内容"}), 400
+        return jsonify({"error": "请填写课程、任课教师、上课时间、上课地点和评价内容"}), 400
     content = d["content"].strip()
     if len(content) < 15:
         return jsonify({"error": "评价内容过短（至少 15 字），请具体描述课堂情况"}), 400
     info = store.get_informant(u["username"]) or {}
     college = info.get("college") or u.get("college") or ""
     submit_time = (d.get("submit_time") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    teacher = d["teacher"].strip()
+    # 工号不由信息员填写：选了名册里的教师就用他，否则后台按姓名自动匹配
+    tid = (d.get("teacher_id") or "").strip()
+    if tid and not store.get_teacher(tid):
+        tid = ""
+    if not tid:
+        tid = _match_teacher_id(teacher, college)
     store.add_feedback({
         "sid": u["username"], "sname": u["name"], "college": college,
         "class_name": info.get("class_name", ""),
-        "teacher": d["teacher"].strip(), "teacher_id": (d.get("teacher_id") or "").strip(),
+        "teacher": teacher, "teacher_id": tid,
         "course": d["course"].strip(), "class_time": d["class_time"].strip(),
+        "class_place": d["class_place"].strip(),
         "content": content, "submit_time": submit_time,
     })
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "teacher_id": tid, "matched": bool(tid)})
 
 
 @app.get("/api/my/feedback")
@@ -1216,6 +1322,6 @@ def my_feedback():
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8766))
-    print(f"服务器版已启动： http://0.0.0.0:{port}")
-    app.run(host="0.0.0.0", port=port, debug=False)
+    _port = int(os.environ.get("PORT") or 8765)
+    print(f"教育督导中心信息员评教分析平台已启动：http://127.0.0.1:{_port}")
+    app.run(host="0.0.0.0", port=_port, threaded=True, debug=False)

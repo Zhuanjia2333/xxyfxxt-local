@@ -525,7 +525,7 @@ function renderImport(v) {
         <div class="hint mt12">模板含「填写说明」「反馈数据」「学院名单」「填写示例」四个工作表；正式填报只需在「反馈数据」逐行填写。</div>
         <div class="divider"></div>
         <div class="small muted" style="line-height:1.9">
-          必填字段：学期、信息员姓名、信息员学号、学生信息员学院、任课教师姓名、任课教师工号、课程、上课时间、评价内容（主观题）、提交时间。<br>
+          必填字段：学期、信息员姓名、信息员学号、学生信息员学院、任课教师姓名、任课教师工号、课程、上课时间、评价内容（主观题）、提交时间；若源表带「上课地点」列，会一并读取并在明细中展示。<br>
           回复内容可空。学院须填信息员本人所属学院，不能填任课教师单位。
         </div>
       </div>
@@ -635,11 +635,11 @@ async function renderRecords(v) {
     </div>
     <div class="table-wrap"><table class="data compact">
       <thead><tr><th style="min-width:106px">信息员学院</th><th style="min-width:60px">信息员</th><th style="min-width:62px">任课教师</th>
-        <th style="min-width:76px">课程</th><th style="min-width:104px">上课时间</th>
+        <th style="min-width:76px">课程</th><th style="min-width:104px">上课时间</th><th style="min-width:88px">上课地点</th>
         <th class="center" style="min-width:52px">结论</th><th class="center" style="min-width:82px">等级</th>
         <th class="num" style="min-width:54px">质量分</th><th style="min-width:106px">无效主因</th>
         <th style="min-width:246px">反馈内容</th><th style="min-width:42px"></th></tr></thead>
-      <tbody id="rec-body"><tr><td colspan="11" class="muted" style="text-align:center;padding:34px">加载中…</td></tr></tbody>
+      <tbody id="rec-body"><tr><td colspan="12" class="muted" style="text-align:center;padding:34px">加载中…</td></tr></tbody>
     </table></div>
     <div class="row between" style="padding:12px 18px;border-top:1px solid var(--line-soft)">
       <span class="small muted" id="rec-page-info"></span>
@@ -663,13 +663,13 @@ async function loadRecords() {
   $("#rec-count").textContent = `筛选结果 ${int(d.total)} 条`;
   $("#rec-body").innerHTML = d.rows.length ? d.rows.map((r, i) => `<tr>
     <td class="small nowrap">${esc(r.college)}</td><td class="nowrap">${esc(r.name)}</td><td class="small nowrap">${esc(r.teacher)}</td>
-    <td class="small">${esc(r.course)}</td><td class="small muted time" title="${esc(r.class_time)}">${esc(shortTime(r.class_time))}</td>
+    <td class="small">${esc(r.course)}</td><td class="small muted time" title="${esc(r.class_time)}">${esc(shortTime(r.class_time))}</td><td class="small muted">${esc(r.class_place || "—")}</td>
     <td class="center">${r.valid === "有效" ? '<span class="badge ok">有效</span>' : '<span class="badge bad">无效</span>'}</td>
     <td class="center">${gradeBadge(r.grade)}</td><td class="num">${r.score}</td>
     <td class="small reason">${r.valid === "有效" ? '<span class="muted">—</span>' : esc(r.main_reason)}</td>
     <td class="small"><div class="text-clip" title="${esc(r.text)}">${esc(r.text)}</div></td>
     <td class="nowrap"><span class="linkish small" data-detail="${(S.rec.page - 1) * S.rec.size + i}">详情</span></td></tr>`).join("")
-    : `<tr><td colspan="11" class="muted" style="text-align:center;padding:34px">没有符合条件的记录</td></tr>`;
+    : `<tr><td colspan="12" class="muted" style="text-align:center;padding:34px">没有符合条件的记录</td></tr>`;
   $$("[data-detail]").forEach(el => el.addEventListener("click", () => recordDrawer(d.rows[Number(el.dataset.detail)])));
   const pages = Math.max(1, Math.ceil(d.total / d.size));
   $("#rec-page-info").textContent = `第 ${d.page} / ${pages} 页，每页 ${d.size} 条`;
@@ -694,6 +694,7 @@ function recordDrawer(r) {
       <dt>任课教师</dt><dd>${esc(r.teacher)}</dd>
       <dt>课程</dt><dd>${esc(r.course)}</dd>
       <dt>上课时间</dt><dd>${esc(r.class_time)}</dd>
+      <dt>上课地点</dt><dd>${esc(r.class_place || "—")}</dd>
       <dt>提交时间</dt><dd>${esc(r.submit_time)} ${r.gap == null ? "" : `<span class="muted small">（间隔 ${r.gap} 天）</span>`}</dd>
       <dt>有效字数</dt><dd>${r.nchar} 字　<span class="muted small">触及要素：${esc(r.cats || "无")}</span></dd>
       <dt>判定说明</dt><dd>${esc(r.reason || "—")}</dd>
@@ -1464,6 +1465,8 @@ async function renderRules(v) {
 /* ================================================================ 信息员：我的反馈 / 继续评教 */
 async function renderMy(v) {
   const d = await api("/api/my/summary");
+  const _mr = await api("/api/my/records?size=200");
+  const mineRows = _mr.rows || [];
   const info = d.info || {};
   const rate = d.rate == null ? "—" : pct(d.rate);
   const terms = (d.terms || []).map(t => `<span class="badge plain">${esc(t.label)} ${int(t.records)} 条</span>`).join(" ");
@@ -1517,7 +1520,29 @@ async function renderMy(v) {
   </div>
 
   <div class="card mt18">
-    <div class="card-h"><h3>我的无效条目</h3><div class="desc">只列课程与判定原因，不展示评价原文</div></div>
+    <div class="card-h"><h3>我的评教明细</h3>
+      <div class="desc">共 ${mineRows.length} 条 · 含本人提交的评价原文，点「查看」可看完整内容</div></div>
+    <div class="table-wrap"><table class="data compact">
+      <thead><tr><th>学期</th><th>课程</th><th>任课教师</th><th>上课时间</th><th>上课地点</th>
+        <th>提交时间</th><th class="center">结论</th><th class="center">等级</th><th class="num">质量分</th><th></th></tr></thead>
+      <tbody>${mineRows.length ? mineRows.map((r, i) => `<tr>
+        <td class="small muted nowrap">${esc(r.term || "—")}</td>
+        <td class="cell-strong small">${esc(r.course)}</td>
+        <td class="small">${esc(r.teacher)}</td>
+        <td class="small muted">${esc(r.class_time)}</td>
+        <td class="small muted">${esc(r.class_place || "—")}</td>
+        <td class="small muted nowrap">${esc(r.submit_time)}</td>
+        <td class="center">${r.status === "待归集" ? '<span class="badge info">待归集</span>'
+          : (r.valid === "有效" ? '<span class="badge ok">有效</span>' : '<span class="badge bad">无效</span>')}</td>
+        <td class="center">${r.grade ? gradeBadge(r.grade) : '<span class="muted">—</span>'}</td>
+        <td class="num">${r.score == null ? "—" : num(r.score)}</td>
+        <td class="nowrap"><span class="linkish small" data-mine="${i}">查看</span></td></tr>`).join("")
+        : `<tr><td colspan="10" class="muted" style="text-align:center;padding:24px">还没有评教记录</td></tr>`}</tbody>
+    </table></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>我的无效条目</h3><div class="desc">无效条目单独汇总，原文可在上面「评教明细」里查看</div></div>
     <div class="table-wrap"><table class="data">
       <thead><tr><th>课程</th><th>任课教师</th><th>上课时间</th><th>提交时间</th><th>无效主因</th><th class="num">质量分</th></tr></thead>
       <tbody>${inv.length ? inv.map(r => `<tr><td class="cell-strong">${esc(r.course)}</td><td>${esc(r.teacher)}</td>
@@ -1526,23 +1551,139 @@ async function renderMy(v) {
         : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">没有无效记录，履职情况良好</td></tr>`}</tbody>
     </table></div>
   </div>`;
+
+  $$("[data-mine]").forEach(el => el.addEventListener("click", () => myRecordDrawer(mineRows[Number(el.dataset.mine)])));
+}
+
+function myRecordDrawer(r) {
+  if (!r) return;
+  const badge = r.status === "待归集" ? '<span class="badge info">待归集</span>'
+    : (r.valid === "有效" ? '<span class="badge ok">有效反馈</span>' : '<span class="badge bad">无效反馈</span>');
+  openDrawer("我的评教记录", `<div class="row between">
+      <div>${badge} ${r.grade ? gradeBadge(r.grade) : ""} ${r.main_reason ? `<span class="badge bad">${esc(r.main_reason)}</span>` : ""}</div>
+      <b style="font-size:20px;color:var(--navy)">${r.score == null ? "—" : num(r.score)}<span class="small muted"> 分</span></b></div>
+    <div class="divider"></div>
+    <dl class="kv">
+      <dt>学期</dt><dd>${esc(r.term || "—")}</dd>
+      <dt>课程</dt><dd>${esc(r.course)}</dd>
+      <dt>任课教师</dt><dd>${esc(r.teacher)}</dd>
+      <dt>上课时间</dt><dd>${esc(r.class_time || "—")}</dd>
+      <dt>上课地点</dt><dd>${esc(r.class_place || "—")}</dd>
+      <dt>提交时间</dt><dd>${esc(r.submit_time || "—")}</dd>
+      <dt>有效字数</dt><dd>${int(r.nchar)} 字</dd>
+      <dt>判定说明</dt><dd>${esc(r.reason || (r.status === "待归集" ? "待督导中心归集判定" : (r.valid === "有效" ? "判定有效，已计入履职数据" : "判定无效"))) }</dd>
+    </dl>
+    <div class="mt18 small muted">我的评价原文</div>
+    <div class="quote mt8">${esc(r.text || "（无）")}</div>`);
+}
+
+/* ---------------------------------------------------------------- 可搜索下拉（能选能写） */
+function comboMarkup(id, ph) {
+  return `<div class="combo" id="${id}-wrap">
+    <input class="input" id="${id}" autocomplete="off" placeholder="${esc(ph)}">
+    <span class="combo-caret"></span>
+    <div class="combo-list" id="${id}-list" hidden></div>
+  </div>`;
+}
+
+function _cNorm(s) { return String(s || "").toLowerCase().replace(/[\s·.．\-—_（）()：:，,、]/g, ""); }
+
+function _cScore(q, s) {
+  const a = _cNorm(q), b = _cNorm(s);
+  if (!a) return 1;
+  if (b === a) return 120;
+  if (b.startsWith(a)) return 100;
+  if (b.includes(a)) return 88;
+  const setA = new Set(a), setB = new Set(b);
+  let hit = 0; setA.forEach(ch => { if (setB.has(ch)) hit++; });
+  if (!hit) return 0;
+  const r = hit / setA.size * 0.62 + hit / setB.size * 0.38;
+  return r * 70;                       // 形近/部分重合的弱匹配
+}
+
+/* items: 字符串数组，或 {v, label, sub, ...} 对象数组；返回 {get, set, selected} */
+function bindCombo(id, items, opts = {}) {
+  const input = $("#" + id), list = $("#" + id + "-list");
+  const data = (items || []).map(x => typeof x === "string" ? { v: x, label: x } : x);
+  let cur = -1, shown = [], selected = null;
+  const emptyText = opts.empty || "没有候选，直接输入即可";
+
+  const render = (q) => {
+    const scored = q
+      ? data.map(it => ({ it, s: _cScore(q, it.label || it.v) })).filter(x => x.s >= 26).sort((a, b) => b.s - a.s)
+      : data.map(it => ({ it, s: 1 }));
+    shown = scored.slice(0, 8).map(x => x.it);
+    cur = -1;
+    list.innerHTML = shown.length
+      ? shown.map((it, i) => `<div class="combo-item" data-i="${i}">${esc(it.label || it.v)}${it.sub ? `<span class="sub">${esc(it.sub)}</span>` : ""}</div>`).join("")
+        + `<div class="combo-empty">没有合适的？继续输入将按手写内容保存</div>`
+      : `<div class="combo-empty">${esc(emptyText)}</div>`;
+    list.hidden = false;
+  };
+  const pick = (it) => {
+    selected = it;
+    input.value = it.v;
+    list.hidden = true;
+    if (opts.onPick) opts.onPick(it);
+  };
+  const highlight = () => {
+    $$(".combo-item", list).forEach(el => el.classList.toggle("on", Number(el.dataset.i) === cur));
+  };
+
+  input.addEventListener("focus", () => render(input.value.trim() === (selected?.v || "") ? "" : input.value.trim()));
+  input.addEventListener("input", () => { selected = null; if (opts.onInput) opts.onInput(); render(input.value.trim()); });
+  input.addEventListener("keydown", e => {
+    if (list.hidden) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); cur = Math.min(shown.length - 1, cur + 1); highlight(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); cur = Math.max(0, cur - 1); highlight(); }
+    else if (e.key === "Enter") { if (cur >= 0 && shown[cur]) { e.preventDefault(); pick(shown[cur]); } }
+    else if (e.key === "Escape") { list.hidden = true; }
+  });
+  list.addEventListener("mousedown", e => {
+    const el = e.target.closest(".combo-item");
+    if (el) { e.preventDefault(); pick(shown[Number(el.dataset.i)]); }
+  });
+  document.addEventListener("click", e => { if (!e.target.closest("#" + id + "-wrap")) list.hidden = true; });
+
+  return { input, get: () => input.value.trim(), selected: () => selected, set: v => { input.value = v || ""; } };
+}
+
+function _pad2(n) { return String(n).padStart(2, "0"); }
+
+/* 上课时间候选：历史填写 + 近 10 天常见节次 */
+function timeCandidates(history) {
+  const out = new Set(history || []);
+  const periods = ["第1-2节", "第3-4节", "第5-6节", "第7-8节", "第9-10节"];
+  const now = new Date();
+  for (let d = 0; d < 10; d++) {
+    const dt = new Date(now.getTime() - d * 86400000);
+    const s = `${dt.getFullYear()}-${_pad2(dt.getMonth() + 1)}-${_pad2(dt.getDate())}`;
+    periods.forEach(p => out.add(`${s} ${p}`));
+  }
+  return Array.from(out);
 }
 
 async function renderSubmit(v) {
   const rows = (await api("/api/my/feedback")).rows || [];
-  const info = S.myInfo || {};
+  const opt = await api("/api/my/options");
+  const teachers = (opt.teachers || []).map(t => ({ v: t.n, label: t.n, sub: `${t.t}${t.c ? " · " + t.c : ""}`, tid: t.t, college: t.c }));
+  const courses = (opt.courses || []).map(c => ({ v: c, label: c }));
+  const times = timeCandidates(opt.times).map(t => ({ v: t, label: t }));
+  const places = (opt.places || []).map(p => ({ v: p, label: p }));
+
   v.innerHTML = `
   <div class="grid g2">
     <div class="card">
-      <div class="card-h"><h3>提交随堂评教</h3><div class="desc">提交后不可修改，请核对后提交</div></div>
+      <div class="card-h"><h3>提交随堂评教</h3><div class="desc">下拉可选，找不到就直接输入；提交后不可修改</div></div>
       <div class="card-pad">
         <div class="grid g2">
-          <div class="field"><label>课程名称 *</label><input class="input" id="f-course" placeholder="如 导游业务"></div>
-          <div class="field"><label>任课教师 *</label><input class="input" id="f-teacher" placeholder="教师姓名"></div>
+          <div class="field"><label>课程名称 *</label>${comboMarkup("f-course", "输入或选择课程，如 导游业务")}</div>
+          <div class="field"><label>任课教师 *</label>${comboMarkup("f-teacher", "输入或选择教师姓名")}
+            <div class="small muted" id="f-tidhint" style="margin-top:4px">工号由系统按姓名自动匹配</div></div>
         </div>
         <div class="grid g2 mt12">
-          <div class="field"><label>教师工号（可空）</label><input class="input" id="f-tid" placeholder="如 T1001"></div>
-          <div class="field"><label>上课时间 *</label><input class="input" id="f-time" placeholder="如 2026-11-26 第3-4节"></div>
+          <div class="field"><label>上课时间 *</label>${comboMarkup("f-time", "如 2026-11-26 第3-4节")}</div>
+          <div class="field"><label>上课地点 *</label>${comboMarkup("f-place", "如 教学楼 A302")}</div>
         </div>
         <div class="field mt12"><label>评价内容 * <span class="muted small" id="f-count">0 字</span></label>
           <textarea class="input" id="f-content" rows="7" placeholder="请写清本节课的教学内容、讲解方式、课堂组织与您的收获，不少于 15 字。"></textarea></div>
@@ -1554,27 +1695,52 @@ async function renderSubmit(v) {
     <div class="card">
       <div class="card-h"><h3>我的提交记录</h3><div class="desc">共 ${rows.length} 条</div></div>
       <div class="table-wrap"><table class="data">
-        <thead><tr><th>课程</th><th>上课时间</th><th>提交时间</th><th class="center">状态</th></tr></thead>
+        <thead><tr><th>课程</th><th>上课时间</th><th>上课地点</th><th>提交时间</th><th class="center">状态</th></tr></thead>
         <tbody>${rows.length ? rows.map(r => `<tr><td class="cell-strong">${esc(r.course)}</td>
-          <td class="small muted">${esc(r.class_time)}</td><td class="small muted">${esc(r.submit_time)}</td>
+          <td class="small muted">${esc(r.class_time)}</td><td class="small muted">${esc(r.class_place || "—")}</td>
+          <td class="small muted">${esc(r.submit_time)}</td>
           <td class="center"><span class="badge ${r.status === "已归集" ? "ok" : "info"}">${esc(r.status)}</span></td></tr>`).join("")
-          : `<tr><td colspan="4" class="muted" style="text-align:center;padding:24px">还没有提交过反馈</td></tr>`}</tbody>
+          : `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">还没有提交过反馈</td></tr>`}</tbody>
       </table></div>
     </div>
   </div>`;
 
+  const hint = $("#f-tidhint");
+  const courseCombo = bindCombo("f-course", courses, {
+    onPick: (it) => {
+      const tnames = (opt.course_teacher || {})[it.v] || [];
+      if (tnames.length === 1) { teacherCombo.set(tnames[0]); showTid(tnames[0]); }
+    },
+  });
+  const teacherCombo = bindCombo("f-teacher", teachers, { onPick: (it) => showTid(it.v, it.tid) });
+  bindCombo("f-time", times);
+  bindCombo("f-place", places, { empty: "还没有历史地点，直接输入保存后会自动记住" });
+
+  function showTid(name, tid) {
+    if (!name) { hint.textContent = "工号由系统按姓名自动匹配"; return; }
+    const found = (tid && teachers.find(t => t.tid === tid)) || teachers.find(t => t.v === name);
+    if (found) hint.innerHTML = `工号 ${esc(found.tid)} <span class="muted">· 已自动匹配</span>`;
+    else hint.innerHTML = `<span class="muted">工号提交时由后台按姓名自动匹配，无需填写</span>`;
+  }
+  teacherCombo.input.addEventListener("blur", () => showTid(teacherCombo.get()));
+
   const ta = $("#f-content");
   ta.addEventListener("input", () => { $("#f-count").textContent = `${ta.value.trim().length} 字`; });
   $("#f-submit").addEventListener("click", async () => {
+    const sel = teacherCombo.selected();
     const body = {
-      course: $("#f-course").value.trim(), teacher: $("#f-teacher").value.trim(),
-      teacher_id: $("#f-tid").value.trim(), class_time: $("#f-time").value.trim(),
+      course: courseCombo.get(), teacher: teacherCombo.get(),
+      teacher_id: sel ? (sel.tid || "") : "",
+      class_time: $("#f-time").value.trim(), class_place: $("#f-place").value.trim(),
       content: ta.value.trim(),
     };
+    if (!body.course || !body.teacher || !body.class_time || !body.class_place || !body.content) {
+      toast("课程、教师、上课时间、上课地点和评价内容都要填", true); return;
+    }
     try {
-      await api("/api/my/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+      const r = await api("/api/my/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body) });
-      toast("提交成功，感谢反馈");
+      toast(r.matched ? `提交成功，工号已自动匹配 ${r.teacher_id}` : "提交成功，感谢反馈");
       await renderSubmit(v);
     } catch (e) { toast(e.message, true); }
   });
@@ -1830,8 +1996,8 @@ async function renderRoster(v) {
           <div class="card-pad row between" style="border-bottom:1px solid var(--line-soft)">
             <div class="small muted">共 ${d.count} 条待归集；归集后自动生成一个批次并完成判定。</div>
             <button class="btn sm primary" id="do-collect" ${d.count ? "" : "disabled"}>立即归集</button></div>
-          <table class="data"><thead><tr><th>学号</th><th>姓名</th><th>课程</th><th>教师</th><th>提交时间</th><th class="center">状态</th></tr></thead><tbody>
-          ${d.rows.length ? d.rows.map(r => `<tr><td>${esc(r.sid)}</td><td>${esc(r.sname)}</td><td class="cell-strong">${esc(r.course)}</td><td>${esc(r.teacher)}</td><td class="small muted">${esc(r.submit_time)}</td><td class="center"><span class="badge info">待归集</span></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">没有待归集的页面提交</td></tr>`}
+          <table class="data"><thead><tr><th>学号</th><th>姓名</th><th>课程</th><th>教师</th><th>上课地点</th><th>提交时间</th><th class="center">状态</th></tr></thead><tbody>
+          ${d.rows.length ? d.rows.map(r => `<tr><td>${esc(r.sid)}</td><td>${esc(r.sname)}</td><td class="cell-strong">${esc(r.course)}</td><td>${esc(r.teacher)}</td><td class="small muted">${esc(r.class_place || "—")}</td><td class="small muted">${esc(r.submit_time)}</td><td class="center"><span class="badge info">待归集</span></td></tr>`).join("") : `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">没有待归集的页面提交</td></tr>`}
           </tbody></table>`;
         const btn = $("#do-collect");
         if (btn) btn.addEventListener("click", async () => {

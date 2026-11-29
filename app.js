@@ -1,0 +1,2088 @@
+/* 教育督导中心信息员评教分析平台 —— 前端（无构建依赖，原生 JS） */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = (x, d = 1) => (x == null || Number.isNaN(x)) ? "—" : (x * 100).toFixed(d) + "%";
+const num = (x, d = 1) => (x == null || Number.isNaN(x)) ? "—" : Number(x).toFixed(d);
+const int = (x) => (x == null ? "—" : Number(x).toLocaleString("zh-CN"));
+
+const PAGES = {
+  overview: ["概览", "本批次判定结果与主要指标", "admin,operator"],
+  import: ["数据导入", "上传反馈系统导出表", "admin,operator"],
+  records: ["判定明细", "逐条结论与判定依据", "admin,operator"],
+  colleges: ["学院分析", "按信息员所属学院对比", "admin,operator"],
+  informants: ["信息员考核", "六维赋分与院内排名", "admin,operator"],
+  exam: ["学院考核", "可核验得分与台账分", "admin,operator"],
+  export: ["报表导出", "Excel 台账与分析报告", "admin,operator"],
+  chat: ["数据问答", "本期数据与制度口径", "admin,operator"],
+  roster: ["名册管理", "教师、信息员、任课关系与班级台账", "admin"],
+  users: ["账号管理", "账号、角色与初始密码", "admin"],
+  rules: ["规则配置", "判定阈值、比例与分值", "admin,operator"],
+  settings: ["设置", "问答接口与单位信息", "admin,operator"],
+  my: ["我的反馈", "本人履职情况与无效条目", "informant"],
+  submit: ["继续评教", "提交新的随堂评教反馈", "informant"],
+};
+
+const S = {
+  state: { batches: [], settings: null, org: "" },
+  batch: null, sum: null,
+  me: null,
+  rec: { page: 1, size: 20, valid: "", college: "", reason: "", q: "", data: null },
+  chat: { loaded: false, sending: false },
+  page: "overview",
+  scope: { mode: "batch", ay: "", term: "", start: "", end: "" },
+  scopeOpts: { years: [], date_from: "", date_to: "", records: 0, batches: 0 },
+  roster: { tab: "teachers", data: { teachers: [], informants: [], teaching: [], classes: [], pending: [] } },
+};
+
+/* ---------------------------------------------------------------- 基础 */
+function scopeQuery() {
+  const s = S.scope;
+  if (s.mode === "batch") return "";
+  const p = new URLSearchParams({ scope: s.mode });
+  if (s.ay) p.set("ay", s.ay);
+  if (s.term) p.set("term", s.term);
+  if (s.start) p.set("start", s.start);
+  if (s.end) p.set("end", s.end);
+  return (p.toString() ? "?" + p.toString() : "");
+}
+function scopedUrl(path) {
+  if (!path.startsWith("/api/batches/") && !path.startsWith("/api/chat")) return path;
+  const q = scopeQuery();
+  if (!q) return path;
+  return path + (path.includes("?") ? "&" + q.slice(1) : q);
+}
+async function api(path, opt = {}) {
+  path = scopedUrl(path);
+  const res = await fetch(path, opt);
+  const ct = res.headers.get("content-type") || "";
+  if (!ct.includes("application/json")) {
+    if (res.status === 401) { location.href = "/login"; throw new Error("请先登录"); }
+    if (!res.ok) throw new Error(`请求失败（${res.status}）`);
+    return res;
+  }
+  const data = await res.json();
+  if (res.status === 401) { location.href = "/login"; throw new Error("请先登录"); }
+  if (!res.ok) throw new Error(data.error || `请求失败（${res.status}）`);
+  return data;
+}
+function can(page) {
+  const roles = (PAGES[page] || [])[2] || "admin,operator";
+  const role = (S.me || {}).role || "";
+  return roles.split(",").includes(role);
+}
+function toast(msg, isErr = false) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast on" + (isErr ? " err" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = "toast" + (isErr ? " err" : ""), 2600);
+}
+function levelBadge(lv) {
+  const cls = { "优秀": "ok", "良好": "info", "合格": "plain", "基本合格": "warn", "不合格": "bad" }[lv] || "plain";
+  return `<span class="badge ${cls}"><i class="dot-ok"></i>${esc(lv)}</span>`;
+}
+function gradeBadge(g) {
+  const cls = { "A-优质": "ok", "B-合格": "info", "C-基本合格": "warn", "D-无效": "bad" }[g] || "plain";
+  return `<span class="badge ${cls}">${esc(g)}</span>`;
+}
+function bar(v, cls = "") {
+  const w = Math.max(0, Math.min(100, (v || 0) * 100));
+  const tone = cls || (v >= 0.9 ? "" : v >= 0.75 ? "low" : "bad");
+  return `<div class="mini-bar ${tone}"><i style="width:${w}%"></i></div>`;
+}
+function openDrawer(title, html) {
+  $("#drawer-title").textContent = title;
+  $("#drawer-body").innerHTML = html;
+  $("#drawer").classList.add("on"); $("#drawer-mask").classList.add("on");
+}
+function closeDrawer() { $("#drawer").classList.remove("on"); $("#drawer-mask").classList.remove("on"); }
+
+/* ---------------------------------------------------------------- 启动 */
+function applyRoleChrome() {
+  const role = (S.me || {}).role || "";
+  $$(".nav a[data-roles], .nav .group[data-roles]").forEach(el => {
+    const ok = el.dataset.roles.split(",").includes(role);
+    el.classList.toggle("role-hidden", !ok);
+  });
+  $$(".nav .group").forEach(gEl => {
+    let n = gEl.nextElementSibling, any = false;
+    while (n && n.tagName === "A") {
+      if (!n.classList.contains("role-hidden")) any = true;
+      n = n.nextElementSibling;
+    }
+    gEl.classList.toggle("role-hidden", !any);
+  });
+  const name = (S.me && S.me.name) || "";
+  $("#user-name").textContent = name;
+  $("#user-role").textContent = (S.me && S.me.role_name) || "";
+  $("#user-avatar").textContent = name.slice(-1) || "员";
+}
+
+async function boot() {
+  const me = await api("/api/auth/me");
+  S.me = me.user;
+  applyRoleChrome();
+  const staff = S.me.role !== "informant";
+  if (staff) {
+    S.state = await api("/api/state");
+    try { S.scopeOpts = await api("/api/scope/options"); } catch (e) { /* 忽略 */ }
+    const savedScope = localStorage.getItem("scope_json");
+    if (savedScope) { try { Object.assign(S.scope, JSON.parse(savedScope)); } catch (e) { /* 忽略 */ } }
+    const qs = new URLSearchParams(location.search);
+    if (qs.get("scope")) {
+      S.scope = { mode: qs.get("scope"), ay: qs.get("ay") || "", term: qs.get("term") || "",
+        start: qs.get("start") || "", end: qs.get("end") || "" };
+    }
+    renderBatchSelect();
+    renderScopeSelect();
+    const saved = localStorage.getItem("batch_id");
+    const id = (S.state.batches.find(b => String(b.id) === saved) || S.state.batches[0] || {}).id;
+    if (id) await setBatch(id, false);
+    else if (S.scope.mode !== "batch") await loadSummary();
+  } else {
+    ["#scope-pick", ".batch-pick", "#btn-export-top"].forEach(sel => {
+      const el = $(sel); if (el) el.style.display = "none";
+    });
+  }
+  const hash = (location.hash || "").slice(1);
+  S.page = (PAGES[hash] && can(hash)) ? hash : (staff ? "overview" : "my");
+  await render();
+  bindGlobal();
+  if (S.me.must_change) openPw(true);
+}
+
+function openPw(force = false) {
+  const mask = $("#pw-mask");
+  $("#pw-old").value = ""; $("#pw-new").value = ""; $("#pw-new2").value = "";
+  $("#pw-msg").textContent = "";
+  $("#pw-title").textContent = force ? "首次登录：设置新密码" : "修改密码";
+  $("#pw-hint").textContent = force
+    ? "初始密码与账号相同，为保障数据安全，请设置至少 8 位的新密码。"
+    : "新密码至少 8 位，建议字母加数字。";
+  $("#pw-cancel").style.display = force ? "none" : "";
+  mask.hidden = false;
+}
+
+async function savePw() {
+  const old = $("#pw-old").value, nw = $("#pw-new").value, nw2 = $("#pw-new2").value;
+  const msg = $("#pw-msg");
+  if (!old) return (msg.textContent = "请输入原密码");
+  if (nw.length < 8) return (msg.textContent = "新密码至少 8 位");
+  if (nw !== nw2) return (msg.textContent = "两次输入的新密码不一致");
+  try {
+    await api("/api/auth/password", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old, new: nw }) });
+    S.me.must_change = false;
+    $("#pw-mask").hidden = true;
+    toast("密码已更新");
+  } catch (e) { msg.textContent = e.message; }
+}
+function shortTerm(b) {
+  const t = b.term || "";
+  const m = t.match(/^(\d{4})-(\d{4})学年第([一二])学期/);
+  if (m) return `${m[1]}-${m[2]}-${m[3] === "一" ? 1 : 2}`;
+  if (/^\d{4}-\d{4}$/.test(t)) return t;
+  return t || b.name || "";
+}
+function batchLabel(b) {
+  return `${shortTerm(b)}　${int(b.records)}条`;
+}
+function renderBatchSelect() {
+  const sel = $("#batch-select");
+  const cur = S.batch;
+  sel.innerHTML = (S.state.batches.length ? "" : `<option value="">— 未导入数据 —</option>`) +
+    S.state.batches.map(b => `<option value="${b.id}" ${String(b.id) === String(cur) ? "selected" : ""}>${esc(batchLabel(b))}</option>`).join("");
+  $("#batch-count").textContent = S.state.batches.length;
+  sel.disabled = S.scope.mode !== "batch" || !S.state.batches.length;
+}
+function renderScopeSelect() {
+  const sel = $("#scope-select");
+  const o = S.scopeOpts || { years: [] };
+  const opts = [`<option value="batch">当前批次</option>`];
+  opts.push(`<option value="all">全部数据（${int(o.records || 0)}条）</option>`);
+  (o.years || []).forEach(y => {
+    opts.push(`<optgroup label="${esc(y.ay)}学年">`);
+    opts.push(`<option value="ay:${esc(y.ay)}">${esc(y.ay)} 全年（${int(y.records)}条）</option>`);
+    (y.terms || []).forEach(t => {
+      opts.push(`<option value="term:${esc(y.ay)}:${t.tn}">${esc(y.ay)}-${t.tn}（${int(t.records)}条）</option>`);
+    });
+    opts.push(`</optgroup>`);
+  });
+  opts.push(`<option value="custom">自定义日期段…</option>`);
+  sel.innerHTML = opts.join("");
+  const s = S.scope;
+  const key = s.mode === "ay" ? `ay:${s.ay}` : s.mode === "term" ? `term:${s.ay}:${s.term}` : s.mode;
+  sel.value = key;
+  if (sel.value !== key) { s.mode = "batch"; sel.value = "batch"; }
+  const custom = $("#scope-custom");
+  custom.hidden = s.mode !== "custom";
+  $("#scope-start").value = s.start || (o.date_from || "");
+  $("#scope-end").value = s.end || (o.date_to || "");
+  $("#scope-pick").classList.toggle("is-agg", s.mode !== "batch");
+  const bp = $(".batch-pick");
+  if (bp) bp.style.display = s.mode === "batch" ? "" : "none";
+  renderBatchSelect();
+}
+function scopeLabel() {
+  const s = S.scope;
+  if (s.mode === "all") return "全部数据累计";
+  if (s.mode === "ay") return `${s.ay}学年`;
+  if (s.mode === "term") return `${s.ay}学年第${s.term === "2" ? "二" : "一"}学期`;
+  if (s.mode === "custom") return "自定义日期段";
+  return "";
+}
+async function refreshScopeOpts() {
+  try { S.scopeOpts = await api("/api/scope/options"); } catch (e) { /* 忽略 */ }
+  renderScopeSelect();
+}
+async function loadSummary() {
+  const bid = S.batch || 0;
+  S.sum = await api(`/api/batches/${bid}/summary`);
+}
+async function applyScope(patch) {
+  Object.assign(S.scope, patch);
+  localStorage.setItem("scope_json", JSON.stringify(S.scope));
+  const p = new URLSearchParams();
+  if (S.scope.mode !== "batch") {
+    p.set("scope", S.scope.mode);
+    ["ay", "term", "start", "end"].forEach(k => { if (S.scope[k]) p.set(k, S.scope[k]); });
+  }
+  const q = p.toString();
+  try { history.replaceState(null, "", location.pathname + (q ? "?" + q : "") + location.hash); } catch (e) { /* 忽略 */ }
+  renderScopeSelect();
+  try {
+    await loadSummary();
+    S.rec = { page: 1, size: 20, valid: "", college: "", reason: "", q: "", data: null };
+    S.chat.loaded = false;
+    await render();
+  } catch (err) { toast(err.message, true); }
+}
+async function setBatch(id, rerender = true) {
+  S.batch = id; localStorage.setItem("batch_id", id);
+  await loadSummary();
+  S.rec = { page: 1, size: 20, valid: "", college: "", reason: "", q: "", data: null };
+  S.chat.loaded = false;
+  renderBatchSelect();
+  if (rerender) await render();
+}
+function bindGlobal() {
+  $("#batch-select").addEventListener("change", async e => {
+    if (!e.target.value) return;
+    try { await setBatch(e.target.value); toast("已切换批次"); } catch (err) { toast(err.message, true); }
+  });
+  $("#scope-select").addEventListener("change", async e => {
+    const v = e.target.value;
+    if (v === "batch") return applyScope({ mode: "batch", ay: "", term: "", start: "", end: "" });
+    if (v === "all") return applyScope({ mode: "all", ay: "", term: "", start: "", end: "" });
+    if (v === "custom") {
+      const o = S.scopeOpts || {};
+      const start = S.scope.start || o.date_from || "", end = S.scope.end || o.date_to || "";
+      return applyScope({ mode: "custom", ay: "", term: "", start, end });
+    }
+    if (v.startsWith("ay:")) return applyScope({ mode: "ay", ay: v.slice(3), term: "", start: "", end: "" });
+    if (v.startsWith("term:")) {
+      const [, ay, tn] = v.split(":");
+      return applyScope({ mode: "term", ay, term: tn, start: "", end: "" });
+    }
+  });
+  $("#scope-apply").addEventListener("click", async () => {
+    const start = $("#scope-start").value, end = $("#scope-end").value;
+    if (!start || !end) return toast("请选择起止日期", true);
+    if (start > end) return toast("起始日期不能晚于结束日期", true);
+    await applyScope({ mode: "custom", start, end });
+    toast("已按自定义日期段统计");
+  });
+  $("#btn-export-top").addEventListener("click", () => {
+    if (!S.batch && S.scope.mode === "batch") return toast("请先导入数据", true);
+    location.href = scopedUrl(`/api/batches/${S.batch || 0}/export.xlsx`);
+  });
+  $("#drawer-close").addEventListener("click", closeDrawer);
+  $("#drawer-mask").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+  window.addEventListener("hashchange", () => {
+    const p = location.hash.slice(1);
+    if (PAGES[p] && p !== S.page) { S.page = p; render(); }
+  });
+  $$(".nav a").forEach(a => a.addEventListener("click", () => {
+    $$(".nav a").forEach(x => x.classList.remove("active")); a.classList.add("active");
+  }));
+  $("#btn-logout").addEventListener("click", async () => {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch (e) { /* 忽略 */ }
+    location.href = "/login";
+  });
+  $("#pw-cancel").addEventListener("click", () => { $("#pw-mask").hidden = true; });
+  $("#pw-save").addEventListener("click", savePw);
+}
+
+/* ---------------------------------------------------------------- 渲染入口 */
+async function render() {
+  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.page === S.page));
+  const [t, c] = PAGES[S.page] || PAGES.overview;
+  const sl = scopeLabel();
+  $("#page-title").textContent = t;
+  $("#page-crumb").textContent = (S.scope.mode !== "batch" && sl) ? `${sl}累计口径` : c;
+  const v = $("#view");
+  if (!can(S.page)) {
+    v.innerHTML = `<div class="card card-pad"><b>没有该页面的访问权限。</b><div class="muted small mt8">当前角色：${esc((S.me || {}).role_name || "")}</div></div>`;
+    return;
+  }
+  v.innerHTML = `<div class="muted small">正在加载…</div>`;
+  try {
+    if (S.page === "my") return renderMy(v);
+    if (S.page === "submit") return renderSubmit(v);
+    if (S.page === "users") return renderUsers(v);
+    if (S.page === "roster") return renderRoster(v);
+    if (S.page === "import") return renderImport(v);
+    if (S.page === "settings") return renderSettings(v);
+    if (S.page === "rules") return renderRules(v);
+    if (S.page === "chat") return renderChat(v);
+    if (!S.sum) return renderEmpty(v);
+    if (S.page === "overview") return renderOverview(v);
+    if (S.page === "records") return renderRecords(v);
+    if (S.page === "colleges") return renderColleges(v);
+    if (S.page === "informants") return renderInformants(v);
+    if (S.page === "exam") return renderExam(v);
+    if (S.page === "export") return renderExport(v);
+  } catch (e) {
+    v.innerHTML = `<div class="card card-pad"><b>加载失败：</b>${esc(e.message)}</div>`;
+  }
+}
+function renderEmpty(v) {
+  v.innerHTML = `<div class="card empty">
+    <div class="ic"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7h16v13H4z"/><path d="M4 7l8-4 8 4"/><path d="M9 12h6M9 16h4"/></svg></div>
+    <div style="font-size:16px;font-weight:600;color:var(--navy)">尚未导入反馈数据</div>
+    <div class="mt8 muted">上传反馈系统导出的 Excel 原表，平台按当前规则逐条判定并生成报表。</div>
+    <div class="mt18"><a class="btn primary" href="#import">导入数据</a></div>
+  </div>`;
+}
+
+/* ---------------------------------------------------------------- 概览 */
+function renderOverview(v) {
+  const m = S.sum.metrics, c = S.sum.colleges, reasons = S.sum.reasons || [];
+  const lv = m.levels || {};
+  const zero = m.zero_persons || 0;
+  const high = c.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0));
+  const total = m.records || 1;
+  const gradeBar = `
+    <div style="display:flex;height:26px;border-radius:7px;overflow:hidden;border:1px solid #e4e9ef">
+      ${[["A-优质", "#2c6fa8"], ["B-合格", "#79a9cf"], ["C-基本合格", "#ddb673"], ["D-无效", "#c8786c"]].map(([k, col]) => {
+        const val = m[k[0]] || (k === "D-无效" ? m.D : 0) || 0;
+        return `<div title="${k} ${val}条" style="width:${val / total * 100}%;background:${col}"></div>`;
+      }).join("")}
+    </div>
+    <div class="legend mt12">
+      <span><i style="background:#2c6fa8"></i>A—优质 ${int(m.A)} 条</span>
+      <span><i style="background:#79a9cf"></i>B—合格 ${int(m.B)} 条</span>
+      <span><i style="background:#ddb673"></i>C—基本合格 ${int(m.C)} 条</span>
+      <span><i style="background:#c8786c"></i>D—无效 ${int(m.D)} 条</span>
+    </div>`;
+  const donut = donutChart(reasons.map(r => ({ label: r.name, value: r.count })), "无效占比", pct(1 - (m.rate || 0), 0));
+  const risk = [
+    { l: "早于上课时间提交", v: `${int(m.early)} 条`, d: `占 ${pct(m.early_rate)}，属未听课先填报`, s: m.early_rate > .15 ? "bad" : "warn" },
+    { l: "整段与他人相同≥3次", v: `${int(m.dup_rows)} 条`, d: `涉及 ${int(m.dup_persons)} 人，单条最高重复 ${int(m.dup_max)} 次`, s: "bad" },
+    { l: "全部反馈无效的信息员", v: `${int(zero)} 人`, d: "需约谈、限期整改或按程序更换", s: zero ? "bad" : "ok" },
+    { l: "集中突击填报", v: pct(m.batch_share), d: "单日≥10条且占个人总量≥50%", s: m.batch_share > .2 ? "warn" : "ok" },
+    { l: "同课程重复同一文本", v: `${int(m.self_dup)} 条`, d: "同一信息员对同课重复提交", s: "warn" },
+  ];
+  if (m.college_fallback > 0) {
+    risk.unshift({ l: "学院字段缺失，已按学号识别", v: `${int(m.college_fallback)} 条`,
+      d: `源表填写 ${int(m.college_provided)} 条，建议补填「学生信息员学院」`, s: "warn" });
+  }
+  const sl = scopeLabel();
+  v.innerHTML = `
+  ${sl ? `<div class="scope-note">统计范围：<b>${esc(sl)}</b>${m.date_from ? `　提交时间 ${esc(m.date_from)} 至 ${esc(m.date_to)}` : ""}　共 ${int(m.records)} 条反馈、${int(m.informants)} 名信息员</div>` : ""}
+  <div class="kpis">
+    <div class="kpi"><div class="lab">${sl ? "统计范围内" : "本期"}反馈总量</div><div class="val">${int(m.records)}<small>条</small></div>
+      <div class="foot">有效 <b>${int(m.valid)}</b> · 无效 <b>${int(m.invalid)}</b></div></div>
+    <div class="kpi accent"><div class="lab">有效反馈率</div><div class="val">${pct(m.rate)}</div>
+      <div class="foot">判定口径：六项硬性无效＋质量分≥${S.sum.metrics.min_score || 45}</div></div>
+    <div class="kpi"><div class="lab">信息员 / 班级</div><div class="val">${int(m.informants)}<small>人</small></div>
+      <div class="foot">按一班一名计 <b>${int(m.classes)}</b> 个班级 · ${int(m.colleges)} 个学院</div></div>
+    <div class="kpi"><div class="lab">优秀信息员候选</div><div class="val">${int(lv["优秀"] || 0)}<small>人</small></div>
+      <div class="foot">良好 ${int(lv["良好"] || 0)} · 合格 ${int(lv["合格"] || 0)} · 不合格 ${int(lv["不合格"] || 0)}</div></div>
+  </div>
+
+  <div class="grid g2 mt18">
+    <div class="card">
+      <div class="card-h"><h3>信息员学院有效率</h3><div class="desc">按有效率降序 · 点击查看</div></div>
+      <div class="card-pad">
+        <div class="bars">
+          ${high.map(r => `<div class="b-row" data-college="${esc(r.college)}" style="cursor:pointer">
+            <span title="${esc(r.college)}">${esc(r.college.replace("学院", ""))}</span>
+            <div class="track ${r.rate >= .9 ? "" : r.rate >= .75 ? "warn" : "bad"}"><i style="width:${(r.rate || 0) * 100}%"></i></div>
+            <span class="val">${pct(r.rate)}</span></div>`).join("")}
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>无效反馈主因</h3><div class="desc">共 ${int(m.invalid)} 条 · 一条只计一次主因</div></div>
+      <div class="card-pad" style="display:flex;gap:22px;align-items:center;flex-wrap:wrap">
+        <div style="width:190px;flex:0 0 190px">${donut}</div>
+        <div style="flex:1;min-width:200px">
+          ${reasons.slice(0, 6).map((r, i) => `<div class="row between" style="padding:6px 0;border-bottom:1px dashed var(--line-soft)">
+            <span class="small"><i style="display:inline-block;width:8px;height:8px;border-radius:3px;background:${DONUT_COLORS[i % DONUT_COLORS.length]};margin-right:7px"></i>${esc(r.name)}</span>
+            <span class="small" style="font-variant-numeric:tabular-nums"><b>${int(r.count)}</b> <span class="muted">${pct(r.share)}</span></span></div>`).join("")}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid g2 mt18">
+    <div class="card">
+      <div class="card-h"><h3>质量等级结构</h3><div class="desc">A/B/C 计入有效，D 为无效</div></div>
+      <div class="card-pad">${gradeBar}
+        <div class="divider"></div>
+        <div class="row between small"><span class="muted">平均质量分</span><b>${num((S.sum.colleges.reduce((s, r) => s + (r.avgscore || 0) * r.records, 0)) / total)} 分</b></div>
+        <div class="row between small mt8"><span class="muted">7 日内提交率</span><b>${pct(m.within7_rate)}</b></div>
+        <div class="row between small mt8"><span class="muted">人均有效条数</span><b>${num(m.valid / Math.max(1, m.informants))} 条</b></div>
+        <div class="row between small mt8"><span class="muted">A级占有效反馈</span><b>${pct(m.A / Math.max(1, m.valid))}</b></div>
+        <div class="row between small mt8"><span class="muted">早于上课提交</span><b>${pct(m.early_rate)}</b></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>风险提示</h3><div class="desc">本期数据</div></div>
+      <div class="card-pad" style="padding-top:10px">
+        ${risk.map(r => `<div class="row between" style="padding:9px 0;border-bottom:1px solid var(--line-soft)">
+          <div><div style="font-size:13px">${r.l}</div><div class="small muted">${r.d}</div></div>
+          <span class="badge ${r.s === "bad" ? "bad" : r.s === "warn" ? "warn" : "ok"}">${r.v}</span></div>`).join("")}
+      </div>
+    </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>判定口径</h3><div class="desc">可在「规则配置」调整</div></div>
+    <div class="card-pad small muted" style="line-height:1.9">
+      ${(() => {
+        const r = (S.state.settings || {}).rules || {}, j = r.judge || {};
+        return `有效字数≥${j.min_chars ?? 15}；教学要素≥${j.min_cats ?? 1} 类；与他人整段相同≥${j.dup_invalid ?? 3} 次；质量分≥${j.min_score ?? 45}。任一不满足即判无效。`;
+      })()}
+      <br>学院归属优先取源表「学生信息员学院」，缺失时按学号识别。
+    </div>
+  </div>`;
+
+  $$(".b-row", v).forEach(el => el.addEventListener("click", () => {
+    const r = S.sum.colleges.find(x => x.college === el.dataset.college);
+    if (r) collegeDrawer(r);
+  }));
+}
+
+const DONUT_COLORS = ["#1f4e79", "#3f86c4", "#79a9cf", "#a9c6dd", "#ddb673", "#c8786c", "#8b9aa8"];
+function donutChart(items, centerLabel = "无效占比", centerValue = "") {
+  const total = items.reduce((s, x) => s + x.value, 0) || 1;
+  const top = items.slice(0, 6);
+  const rest = total - top.reduce((s, x) => s + x.value, 0);
+  if (rest > 0) top.push({ label: "其他", value: rest });
+  let a0 = -Math.PI / 2, paths = "";
+  top.forEach((x, i) => {
+    const a1 = a0 + (x.value / total) * Math.PI * 2;
+    const large = (a1 - a0) > Math.PI ? 1 : 0;
+    const r = 46, cx = 55, cy = 55;
+    const p0 = [cx + r * Math.cos(a0), cy + r * Math.sin(a0)];
+    const p1 = [cx + r * Math.cos(a1), cy + r * Math.sin(a1)];
+    paths += `<path d="M${p0[0]},${p0[1]} A${r},${r} 0 ${large} 1 ${p1[0]},${p1[1]} L${cx},${cy} Z" fill="${DONUT_COLORS[i % DONUT_COLORS.length]}" opacity=".95"/>`;
+    a0 = a1;
+  });
+  return `<svg viewBox="0 0 110 110" style="width:100%;max-width:190px;display:block;margin:0 auto">${paths}
+    <circle cx="55" cy="55" r="27" fill="#fff"/>
+    <text x="55" y="51" text-anchor="middle" font-size="9" fill="#8794a3">${esc(centerLabel)}</text>
+    <text x="55" y="67" text-anchor="middle" font-size="15" font-weight="700" fill="#1f4e79">${esc(centerValue)}</text></svg>`;
+}
+
+/* ---------------------------------------------------------------- 导入 */
+function renderImport(v) {
+  v.innerHTML = `
+  <div class="grid g2">
+    <div class="card">
+      <div class="card-h"><h3>上传反馈数据</h3><div class="desc">.xls / .xlsx，≤64MB</div></div>
+      <div class="card-pad">
+        <div class="drop" id="drop">
+          <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 16V5m0 0l-4 4m4-4l4 4"/><path d="M4 18h16"/></svg></div>
+          <b>选择文件或拖拽到此处</b>
+          <div class="small muted mt8">表头可不在首行，平台按名称识别字段</div>
+          <div class="small mt12" id="pick-name" style="color:var(--navy-3)"></div>
+          <input type="file" id="file" accept=".xls,.xlsx,.xlsm" hidden>
+        </div>
+        <div class="grid g2 mt18">
+          <div class="field"><label>学期（可留空）</label>
+            <input class="input" id="term" placeholder="留空则按提交时间自动归档"></div>
+          <div class="field"><label>批次名称（可空）</label>
+            <input class="input" id="name" placeholder="如 2026-2027-1 期中"></div>
+        </div>
+        <div class="hint mt12">导入后系统按「提交时间」自动归入学年与学期（9—次年1月为第一学期，2—8月为第二学期），记录长期留存；做分析时可把多批次按学年、学期或自选日期段合并统计。</div>
+        <div class="row mt18"><button class="btn primary" id="btn-upload" disabled>导入并判定</button>
+          <span class="small muted" id="upload-hint">请先选择文件</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>导入模板</h3><div class="desc">.xlsx</div></div>
+      <div class="card-pad">
+        <div class="row between" style="align-items:flex-start">
+          <div style="min-width:0">
+            <b>信息员评教反馈数据标准模板</b>
+            <div class="small muted mt8">含「学生信息员学院」下拉与填写示例，一行一条反馈。</div>
+          </div>
+          <a class="btn primary" href="/static/import-template.xlsx" download="信息员评教反馈导入模板.xlsx">下载模板</a>
+        </div>
+        <div class="hint mt12">模板含「填写说明」「反馈数据」「学院名单」「填写示例」四个工作表；正式填报只需在「反馈数据」逐行填写。</div>
+        <div class="divider"></div>
+        <div class="small muted" style="line-height:1.9">
+          必填字段：学期、信息员姓名、信息员学号、学生信息员学院、任课教师姓名、任课教师工号、课程、上课时间、评价内容（主观题）、提交时间；若源表带「上课地点」列，会一并读取并在明细中展示。<br>
+          回复内容可空。学院须填信息员本人所属学院，不能填任课教师单位。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>已导入批次</h3>
+      <div class="row" style="gap:10px;align-items:center">
+        <span class="desc">${S.state.batches.length} 个批次</span>
+        <button class="btn sm" id="btn-recalc-all">按当前规则重算全部</button>
+      </div></div>
+    <div class="table-wrap">
+      <table class="data"><thead><tr><th>批次</th><th>学年 · 学期</th><th class="num">记录数</th><th class="num">有效率</th><th>提交时间范围</th><th>导入时间</th><th class="center">操作</th></tr></thead>
+      <tbody>${S.state.batches.length ? S.state.batches.map(b => `<tr>
+        <td class="cell-strong">${esc(b.name)}</td><td>${esc(b.term || "—")}</td>
+        <td class="num">${int(b.records)}</td><td class="num">${pct(b.rate)}</td>
+        <td class="muted small">${esc(b.date_from || "—")} ~ ${esc(b.date_to || "—")}</td>
+        <td class="muted small">${esc(b.created_at)}</td>
+        <td class="center"><button class="btn sm" data-open="${b.id}">打开</button>
+          <button class="btn sm" data-recalc="${b.id}" title="按当前规则重算该批次">重算</button>
+          <button class="btn sm danger" data-del="${b.id}">删除</button></td></tr>`).join("")
+        : `<tr><td colspan="7" class="muted" style="text-align:center;padding:30px">暂无批次，先上传一份数据</td></tr>`}</tbody>
+      </table>
+    </div>
+  </div>`;
+
+  const drop = $("#drop"), file = $("#file");
+  let picked = null;
+  drop.addEventListener("click", () => file.click());
+  ["dragover", "dragenter"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => { if (e.dataTransfer.files[0]) pick(e.dataTransfer.files[0]); });
+  file.addEventListener("change", () => { if (file.files[0]) pick(file.files[0]); });
+  function pick(f) {
+    picked = f;
+    $("#pick-name").textContent = `${f.name}　${(f.size / 1024).toFixed(0)} KB`;
+    $("#btn-upload").disabled = false; $("#upload-hint").textContent = "文件已就绪";
+  }
+  $("#btn-upload").addEventListener("click", async () => {
+    if (!picked) return;
+    const fd = new FormData();
+    fd.append("file", picked); fd.append("term", $("#term").value.trim()); fd.append("name", $("#name").value.trim());
+    const btn = $("#btn-upload"); btn.disabled = true; btn.textContent = "判定中…";
+    $("#upload-hint").textContent = "正在解析与判定";
+    try {
+      const r = await api("/api/batches", { method: "POST", body: fd });
+      S.state = await api("/api/state");
+      await refreshScopeOpts();
+      await setBatch(r.id);
+      const fb = r.metrics.college_fallback || 0;
+      toast(`导入成功：${int(r.metrics.records)} 条，归入 ${r.name}，有效率 ${pct(r.metrics.rate)}${fb ? `；${int(fb)} 条学院按学号识别` : ""}`);
+    } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = "导入并判定"; }
+  });
+  $$("[data-open]", v).forEach(b => b.addEventListener("click", () => setBatch(Number(b.dataset.open))));
+  $("#btn-recalc-all").addEventListener("click", async () => {
+    if (!S.state.batches.length) return toast("暂无批次", true);
+    if (!confirm("按当前「规则配置」重算全部已导入批次？")) return;
+    try {
+      const r = await api("/api/recalc", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      toast(`重算完成：成功 ${r.ok} 个${(r.failed || []).length ? `，失败 ${r.failed.length} 个` : ""}`);
+      S.state = await api("/api/state");
+      await refreshScopeOpts();
+      if (S.batch) await loadSummary();
+      await renderImport(v);
+    } catch (e) { toast(e.message, true); }
+  });
+  $$("[data-recalc]", v).forEach(b => b.addEventListener("click", async () => {
+    try {
+      await api("/api/recalc", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ batch_id: Number(b.dataset.recalc) }) });
+      toast("已按当前规则重算该批次");
+      S.state = await api("/api/state");
+      await refreshScopeOpts();
+      await renderImport(v);
+    } catch (e) { toast(e.message, true); }
+  }));
+  $$("[data-del]", v).forEach(b => b.addEventListener("click", async () => {
+    if (!confirm("删除该批次及其缓存？原始上传文件也会删除。")) return;
+    try {
+      await api(`/api/batches/${b.dataset.del}`, { method: "DELETE" });
+      S.state = await api("/api/state");
+      if (String(S.batch) === b.dataset.del) { S.batch = null; S.sum = null; localStorage.removeItem("batch_id"); }
+      await refreshScopeOpts();
+      if (S.scope.mode !== "batch") await loadSummary();
+      renderBatchSelect(); await render();
+    } catch (e) { toast(e.message, true); }
+  }));
+}
+
+/* ---------------------------------------------------------------- 判定明细 */
+async function renderRecords(v) {
+  const f = S.rec;
+  v.innerHTML = `
+  <div class="card">
+    <div class="filters">
+      <div class="seg" id="seg-valid">
+        ${["全部", "有效", "无效"].map(x => `<button data-v="${x === "全部" ? "" : x}" class="${(f.valid || "") === (x === "全部" ? "" : x) ? "on" : ""}">${x}</button>`).join("")}
+      </div>
+      <select class="input" id="f-college"><option value="">全部学院</option>
+        ${(S.sum.colleges || []).map(c => `<option ${f.college === c.college ? "selected" : ""}>${esc(c.college)}</option>`).join("")}</select>
+      <select class="input" id="f-reason"><option value="">全部无效主因</option>
+        ${(S.sum.reasons || []).map(r => `<option ${f.reason === r.name ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select>
+      <input class="input" id="f-q" placeholder="搜索姓名 / 教师 / 课程 / 内容" style="flex:1;min-width:180px" value="${esc(f.q)}">
+      <button class="btn" id="f-reset">重置</button>
+      <span class="small muted" style="margin-left:auto" id="rec-count"></span>
+    </div>
+    <div class="table-wrap"><table class="data compact">
+      <thead><tr><th style="min-width:106px">信息员学院</th><th style="min-width:60px">信息员</th><th style="min-width:62px">任课教师</th>
+        <th style="min-width:76px">课程</th><th style="min-width:104px">上课时间</th><th style="min-width:88px">上课地点</th>
+        <th class="center" style="min-width:52px">结论</th><th class="center" style="min-width:82px">等级</th>
+        <th class="num" style="min-width:54px">质量分</th><th style="min-width:106px">无效主因</th>
+        <th style="min-width:246px">反馈内容</th><th style="min-width:42px"></th></tr></thead>
+      <tbody id="rec-body"><tr><td colspan="12" class="muted" style="text-align:center;padding:34px">加载中…</td></tr></tbody>
+    </table></div>
+    <div class="row between" style="padding:12px 18px;border-top:1px solid var(--line-soft)">
+      <span class="small muted" id="rec-page-info"></span>
+      <div class="row" id="pager"></div>
+    </div>
+  </div>`;
+
+  $$("#seg-valid button").forEach(b => b.addEventListener("click", () => { S.rec.valid = b.dataset.v; S.rec.page = 1; renderRecords(v); }));
+  $("#f-college").addEventListener("change", e => { S.rec.college = e.target.value; S.rec.page = 1; loadRecords(); });
+  $("#f-reason").addEventListener("change", e => { S.rec.reason = e.target.value; S.rec.page = 1; loadRecords(); });
+  let t; $("#f-q").addEventListener("input", e => { clearTimeout(t); t = setTimeout(() => { S.rec.q = e.target.value.trim(); S.rec.page = 1; loadRecords(); }, 320); });
+  $("#f-reset").addEventListener("click", () => { S.rec = { ...S.rec, page: 1, valid: "", college: "", reason: "", q: "" }; renderRecords(v); });
+  await loadRecords();
+}
+
+async function loadRecords() {
+  const f = S.rec;
+  const qs = new URLSearchParams({ page: f.page, size: f.size, valid: f.valid, college: f.college, reason: f.reason, q: f.q });
+  const d = await api(`/api/batches/${S.batch || 0}/records?${qs}`);
+  f.data = d;
+  $("#rec-count").textContent = `筛选结果 ${int(d.total)} 条`;
+  $("#rec-body").innerHTML = d.rows.length ? d.rows.map((r, i) => `<tr>
+    <td class="small nowrap">${esc(r.college)}</td><td class="nowrap">${esc(r.name)}</td><td class="small nowrap">${esc(r.teacher)}</td>
+    <td class="small">${esc(r.course)}</td><td class="small muted time" title="${esc(r.class_time)}">${esc(shortTime(r.class_time))}</td><td class="small muted">${esc(r.class_place || "—")}</td>
+    <td class="center">${r.valid === "有效" ? '<span class="badge ok">有效</span>' : '<span class="badge bad">无效</span>'}</td>
+    <td class="center">${gradeBadge(r.grade)}</td><td class="num">${r.score}</td>
+    <td class="small reason">${r.valid === "有效" ? '<span class="muted">—</span>' : esc(r.main_reason)}</td>
+    <td class="small"><div class="text-clip" title="${esc(r.text)}">${esc(r.text)}</div></td>
+    <td class="nowrap"><span class="linkish small" data-detail="${(S.rec.page - 1) * S.rec.size + i}">详情</span></td></tr>`).join("")
+    : `<tr><td colspan="12" class="muted" style="text-align:center;padding:34px">没有符合条件的记录</td></tr>`;
+  $$("[data-detail]").forEach(el => el.addEventListener("click", () => recordDrawer(d.rows[Number(el.dataset.detail)])));
+  const pages = Math.max(1, Math.ceil(d.total / d.size));
+  $("#rec-page-info").textContent = `第 ${d.page} / ${pages} 页，每页 ${d.size} 条`;
+  $("#pager").innerHTML = `
+    <button class="btn sm" ${d.page <= 1 ? "disabled" : ""} data-p="-1">上一页</button>
+    <button class="btn sm" ${d.page >= pages ? "disabled" : ""} data-p="1">下一页</button>`;
+  $$("[data-p]").forEach(b => b.addEventListener("click", () => { S.rec.page = Math.min(pages, Math.max(1, S.rec.page + Number(b.dataset.p))); loadRecords(); }));
+}
+
+function shortTime(t) {
+  const m = String(t || "").match(/^(\d{4}-\d{2}-\d{2})，第(\d+)周/);
+  return m ? `${m[1]} 第${m[2]}周` : String(t || "");
+}
+function recordDrawer(r) {
+  openDrawer("反馈详情", `<div class="row between">
+      <div>${r.valid === "有效" ? '<span class="badge ok">有效反馈</span>' : '<span class="badge bad">无效反馈</span>'} ${gradeBadge(r.grade)}</div>
+      <b style="font-size:20px;color:var(--navy)">${r.score}<span class="small muted"> 分</span></b></div>
+    <div class="divider"></div>
+    <dl class="kv">
+      <dt>信息员学院</dt><dd>${esc(r.college)} <span class="muted small">（${r.college_from === "源表" ? "源表填写" : "按学号识别"}）</span></dd>
+      <dt>信息员</dt><dd>${esc(r.name)}（${esc(r.sid)}）</dd>
+      <dt>任课教师</dt><dd>${esc(r.teacher)}</dd>
+      <dt>课程</dt><dd>${esc(r.course)}</dd>
+      <dt>上课时间</dt><dd>${esc(r.class_time)}</dd>
+      <dt>上课地点</dt><dd>${esc(r.class_place || "—")}</dd>
+      <dt>提交时间</dt><dd>${esc(r.submit_time)} ${r.gap == null ? "" : `<span class="muted small">（间隔 ${r.gap} 天）</span>`}</dd>
+      <dt>有效字数</dt><dd>${r.nchar} 字　<span class="muted small">触及要素：${esc(r.cats || "无")}</span></dd>
+      <dt>判定说明</dt><dd>${esc(r.reason || "—")}</dd>
+    </dl>
+    <div class="mt18 small muted">反馈原文</div>
+    <div class="quote mt8">${esc(r.text)}</div>
+    <div class="hint mt18">判定依据：《学生信息员随堂评教反馈有效性判定办法（试行）》第二条。</div>`);
+}
+
+function collegeDrawer(r) {
+  openDrawer(r.college, `<div class="row between"><div>${levelBadge(r.level)}</div>
+      <div class="small muted">考核可核验 ${num(r.verify)} / ${S.sum.metrics.limits?.verify ?? 62}</div></div>
+    <div class="divider"></div>
+    <dl class="kv">
+      <dt>信息员 / 记录</dt><dd>${r.informants} 人 / ${int(r.records)} 条</dd>
+      <dt>有效条数</dt><dd>${int(r.valid)}（有效率 ${pct(r.rate)}）</dd>
+      <dt>人均有效</dt><dd>${num(r.per_capita)} 条</dd>
+      <dt>模板重复率</dt><dd>${pct(r.duprate)}</dd>
+      <dt>零有效人数</dt><dd>${r.zero} 人</dd>
+      <dt>7日内提交率</dt><dd>${pct(r.week7)}</dd>
+      <dt>集中突击占比</dt><dd>${pct(r.batch)}</dd>
+    </dl>
+    <div class="divider"></div>
+    <div class="small muted">考核维度得分（${S.sum.metrics.limits?.verify ?? 62} 分可核验）</div>
+    <div class="bars mt8">
+      ${[["2.1 人均有效", r.k21, 10], ["2.2 按时提交", r.k22, 9], ["2.3 集中突击", r.k23, 9],
+        ["3.1 有效率", r.k31, 15], ["3.2 无效占比", r.k32, 8], ["3.3 模板重复", r.k33, 7], ["3.4 零有效", r.k34, 4]]
+        .map(([l, val, max]) => `<div class="b-row"><span class="small">${l}</span>
+          <div class="track ${val / max >= .8 ? "" : val / max >= .5 ? "warn" : "bad"}"><i style="width:${val / max * 100}%"></i></div>
+          <span class="val small">${num(val)}/${max}</span></div>`).join("")}
+    </div>
+    <div class="hint mt18">当前合计 ${num(r.total)} 分（含台账 ${num(r.ledger)}、加分 ${num(r.bonus)}）。台账分与加分的录入见“学院考核”。</div>`);
+}
+
+/* ---------------------------------------------------------------- 学院分析 */
+function renderColleges(v) {
+  const rows = S.sum.colleges;
+  const avg = rows.reduce((s, r) => s + r.rate, 0) / rows.length;
+  const best = rows.slice().sort((a, b) => b.rate - a.rate)[0];
+  const worst = rows.slice().sort((a, b) => a.rate - b.rate)[0];
+  v.innerHTML = `
+  <div class="kpis">
+    <div class="kpi accent"><div class="lab">全校有效率</div><div class="val">${pct(S.sum.metrics.rate)}</div>
+      <div class="foot">有效 ${int(S.sum.metrics.valid)} / ${int(S.sum.metrics.records)} 条</div></div>
+    <div class="kpi"><div class="lab">院内平均有效率</div><div class="val">${pct(avg)}</div>
+      <div class="foot">${rows.length} 个学院简单平均</div></div>
+    <div class="kpi"><div class="lab">有效率最高</div><div class="val" style="font-size:19px;line-height:1.5">${esc(best.college)}</div>
+      <div class="foot">${pct(best.rate)} · ${int(best.records)} 条</div></div>
+    <div class="kpi"><div class="lab">有效率最低</div><div class="val" style="font-size:19px;line-height:1.5">${esc(worst.college)}</div>
+      <div class="foot">${pct(worst.rate)} · 需重点帮扶</div></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>学院反馈质量对比</h3><div class="desc">点击行查看考核维度分解</div></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>信息员所属学院</th><th class="num">信息员</th><th class="num">提交</th><th class="num">有效</th>
+        <th style="min-width:120px">有效率</th><th class="num">模板重复率</th><th class="num">零有效</th>
+        <th class="num">7日内提交</th><th class="num">人均有效</th><th class="num">平均质量分</th><th class="num">可核验(${S.sum.metrics.limits?.verify ?? 62})</th><th class="center">等次</th></tr></thead>
+      <tbody>${rows.map(r => `<tr class="linkish" data-c="${esc(r.college)}">
+        <td class="cell-strong">${esc(r.college)}</td><td class="num">${r.informants}</td><td class="num">${int(r.records)}</td>
+        <td class="num">${int(r.valid)}</td>
+        <td><div class="row" style="gap:8px;flex-wrap:nowrap">${bar(r.rate)}<span class="small">${pct(r.rate)}</span></div></td>
+        <td class="num">${pct(r.duprate)}</td><td class="num">${r.zero}</td><td class="num">${pct(r.week7)}</td>
+        <td class="num">${num(r.per_capita)}</td><td class="num">${num(r.avgscore)}</td>
+        <td class="num">${num(r.verify)}</td><td class="center">${levelBadge(r.level)}</td></tr>`).join("")}</tbody>
+    </table></div>
+  </div>
+
+  <div class="grid g2 mt18">
+    <div class="card"><div class="card-h"><h3>模板重复率</h3><div class="desc">整段相同/模板句占比</div></div>
+      <div class="card-pad"><div class="bars">${rows.slice().sort((a, b) => b.duprate - a.duprate).map(r =>
+        `<div class="b-row"><span class="small">${esc(r.college.replace("学院", ""))}</span>
+          <div class="track ${r.duprate <= .1 ? "" : r.duprate <= .2 ? "warn" : "bad"}"><i style="width:${Math.min(100, r.duprate * 100 * 2.4)}%"></i></div>
+          <span class="val">${pct(r.duprate)}</span></div>`).join("")}</div></div></div>
+    <div class="card"><div class="card-h"><h3>7 日内提交率</h3><div class="desc">课后 7 日内</div></div>
+      <div class="card-pad"><div class="bars">${rows.slice().sort((a, b) => b.week7 - a.week7).map(r =>
+        `<div class="b-row"><span class="small">${esc(r.college.replace("学院", ""))}</span>
+          <div class="track ${r.week7 >= .7 ? "" : r.week7 >= .4 ? "warn" : "bad"}"><i style="width:${(r.week7 || 0) * 100}%"></i></div>
+          <span class="val">${pct(r.week7)}</span></div>`).join("")}</div></div></div>
+  </div>`;
+  $$("[data-c]", v).forEach(tr => tr.addEventListener("click", () => {
+    const r = S.sum.colleges.find(x => x.college === tr.dataset.c); if (r) collegeDrawer(r);
+  }));
+}
+
+/* ---------------------------------------------------------------- 信息员 */
+function renderInformants(v) {
+  const rows = S.sum.informants;
+  const lv = S.sum.metrics.levels || {};
+  v.innerHTML = `
+  <div class="kpis">
+    <div class="kpi"><div class="lab">在册信息员</div><div class="val">${int(rows.length)}<small>人</small></div>
+      <div class="foot">覆盖 ${int(S.sum.metrics.classes)} 个班级 · ${int(S.sum.metrics.courses)} 门课程</div></div>
+    <div class="kpi accent"><div class="lab">优秀候选</div><div class="val">${int(lv["优秀"] || 0)}<small>人</small></div>
+      <div class="foot">名额按 ${pct(S.sum.metrics.quota_rate || .15, 0)} 测算共 ${int(S.sum.metrics.quota_sum)} 个</div></div>
+    <div class="kpi"><div class="lab">平均综合得分</div><div class="val">${num(rows.reduce((s, r) => s + (r.score || 0), 0) / rows.length)}</div>
+      <div class="foot">满分 100 分 · 六维指标</div></div>
+    <div class="kpi"><div class="lab">不合格</div><div class="val">${int(lv["不合格"] || 0)}<small>人</small></div>
+      <div class="foot">全部无效 ${int(S.sum.metrics.zero_persons)} 人</div></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="filters">
+      <select class="input" id="i-college"><option value="">全部学院</option>
+        ${S.sum.colleges.map(c => `<option>${esc(c.college)}</option>`).join("")}</select>
+      <div class="seg" id="i-level">${["全部", "优秀", "良好", "合格", "不合格"].map((x, i) =>
+        `<button data-l="${i ? x : ""}" class="${i ? "" : "on"}">${x}</button>`).join("")}</div>
+      <input class="input" id="i-q" placeholder="搜索姓名或学号" style="min-width:180px">
+      <span class="small muted" id="i-count" style="margin-left:auto"></span>
+    </div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th class="center">院内排名</th><th>姓名</th><th>信息员学院</th><th class="num">提交</th><th class="num">有效</th>
+        <th style="min-width:110px">有效率</th><th class="num">覆盖课程</th><th class="num">有效均分</th>
+        <th class="num">模板重复率</th><th style="min-width:110px">综合得分</th><th class="center">等级</th><th></th></tr></thead>
+      <tbody id="i-body"></tbody></table></div>
+  </div>`;
+  let st = { college: "", level: "", q: "" };
+  function paint() {
+    const list = rows.filter(r => (!st.college || r.college === st.college) && (!st.level || r.level === st.level) &&
+      (!st.q || r.name.includes(st.q) || String(r.sid).includes(st.q))).sort((a, b) => b.score - a.score);
+    $("#i-count").textContent = `${list.length} 人`;
+    $("#i-body").innerHTML = list.map(r => `<tr>
+      <td class="center muted small">${r.rank}/${r.quota}</td><td class="cell-strong">${esc(r.name)}</td>
+      <td class="small">${esc(r.college)}</td><td class="num">${r.n}</td><td class="num">${r.valid}</td>
+      <td><div class="row" style="gap:8px;flex-wrap:nowrap">${bar(r.rate)}<span class="small">${pct(r.rate)}</span></div></td>
+      <td class="num">${r.course}</td><td class="num">${num(r.valid_score)}</td>
+      <td class="num">${pct(r.duprate)}</td>
+      <td><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="mini-bar ${r.score >= 85 ? "" : r.score >= 60 ? "low" : "bad"}" style="width:64px;flex:0 0 64px"><i style="width:${r.score}%"></i></div><span class="small">${num(r.score)}</span></div></td>
+      <td class="center">${levelBadge(r.level)}</td>
+      <td><span class="linkish small" data-i="${esc(r.sid)}">详情</span></td></tr>`).join("") ||
+      `<tr><td colspan="12" class="muted" style="text-align:center;padding:30px">没有符合条件的信息员</td></tr>`;
+    $$("[data-i]", $("#i-body")).forEach(el => el.addEventListener("click", () =>
+      informantDrawer(rows.find(x => String(x.sid) === el.dataset.i))));
+  }
+  $("#i-college").addEventListener("change", e => { st.college = e.target.value; paint(); });
+  $$("#i-level button").forEach(b => b.addEventListener("click", () => {
+    $$("#i-level button").forEach(x => x.classList.remove("on")); b.classList.add("on");
+    st.level = b.dataset.l; paint();
+  }));
+  $("#i-q").addEventListener("input", e => { st.q = e.target.value.trim(); paint(); });
+  paint();
+}
+
+function informantDrawer(r) {
+  if (!r) return;
+  const iw = (((S.state.settings || {}).rules || {}).informant || {}).weights || {};
+  const dims = [["履职数量与覆盖", r.s1, iw.coverage ?? 20], ["反馈有效性", r.s2, iw.rate ?? 28],
+    ["内容质量", r.s3, iw.quality ?? 24], ["原创性", r.s4, iw.orig ?? 16],
+    ["建设性", r.s5, iw.constr ?? 8], ["规范性", r.s6, iw.norm ?? 4]];
+  openDrawer(`${r.name} · ${r.college}`, `<div class="row between"><div>${levelBadge(r.level)}
+      <span class="badge plain">院内第 ${r.rank} 名 / 名额 ${r.quota}</span></div>
+      <b style="font-size:22px;color:var(--navy)">${num(r.score)}<span class="small muted"> 分</span></b></div>
+    <div class="divider"></div>
+    <dl class="kv">
+      <dt>学号</dt><dd>${esc(r.sid)}</dd>
+      <dt>提交 / 有效</dt><dd>${r.n} 条 / ${r.valid} 条（有效率 ${pct(r.rate)}）</dd>
+      <dt>覆盖课程</dt><dd>${r.course} 门 · 覆盖 ${r.week} 个教学周</dd>
+      <dt>有效均分</dt><dd>${num(r.valid_score)} 分</dd>
+      <dt>模板重复率</dt><dd>${pct(r.duprate)}</dd>
+      <dt>建议占比</dt><dd>${pct(r.constr)}</dd>
+      <dt>早于上课比例</dt><dd>${pct(r.early)}</dd>
+    </dl>
+    <div class="divider"></div>
+    <div class="small muted">六维赋分明细</div>
+    <div class="bars mt8">${dims.map(([l, val, max]) => `<div class="b-row"><span class="small">${l}</span>
+      <div class="track ${val / max >= .8 ? "" : val / max >= .5 ? "warn" : "bad"}"><i style="width:${val / max * 100}%"></i></div>
+      <span class="val small">${num(val)}/${max}</span></div>`).join("")}</div>
+    <div class="hint mt18">优秀须同时满足：综合得分≥${(() => {
+      const ex = (((S.state.settings || {}).rules || {}).informant || {}).excellent || {};
+      return `${ex.score ?? 85}、有效率≥${ex.rate ?? 85}%、有效条数≥${ex.valid ?? 10}`;
+    })()}，并在本院名额内。等级最终以学院推荐、复核公示为准。</div>`);
+}
+
+/* ---------------------------------------------------------------- 学院考核 */
+function renderExam(v) {
+  const rows = S.sum.colleges;
+  const lim = S.sum.metrics.limits || {};
+  const cp = (((S.state.settings || {}).rules || {}).college || {});
+  const VMAX = lim.verify ?? 62, CMAX = lim.current ?? 84, SUS = lim.suspended ?? 22;
+  const LED = lim.ledger ?? 16, BON = lim.bonus ?? 5;
+  const cw = cp.weights || {}, ct = cp.targets || {}, tol = cp.tolerances || {}, zpts = cp.zero_points || [4, 2, 1];
+  const avg = rows.reduce((s, r) => s + (r.verify || 0), 0) / rows.length;
+  const agg = S.scope.mode !== "batch";
+  v.innerHTML = `
+  <div class="kpis">
+    <div class="kpi accent"><div class="lab">可核验项平均</div><div class="val">${num(avg)}<small>/${VMAX}</small></div>
+      <div class="foot">得分率 ${pct(avg / VMAX)}</div></div>
+    <div class="kpi"><div class="lab">最高</div><div class="val" style="font-size:19px;line-height:1.5">${esc(rows[0]?.college || "—")}</div>
+      <div class="foot">${num(rows[0]?.verify)} 分 · 当期合计 ${num(rows[0]?.current)}/${CMAX}</div></div>
+    <div class="kpi"><div class="lab">最低</div><div class="val" style="font-size:19px;line-height:1.5">${esc(rows[rows.length - 1]?.college || "—")}</div>
+      <div class="foot">${num(rows[rows.length - 1]?.verify)} 分 · 需重点帮扶</div></div>
+    <div class="kpi"><div class="lab">暂缓计分</div><div class="val">${SUS}<small>分</small></div>
+      <div class="foot">配备率 ${(cp.suspended || {}).equip ?? 12} ＋ 回复率 ${(cp.suspended || {}).reply ?? 10}，按满分统一计</div></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>考核试算（可核验 ${VMAX} ＋ 台账 ${LED} ＋ 加分 ${BON}）</h3>
+      <div class="desc">${agg ? "累计口径仅试算可核验分，台账分请在单批次下录入" : "按信息员所属学院归集；台账分、加分可直接录入"}</div></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th class="center">排名</th><th>学院</th><th class="num">信息员</th><th style="min-width:120px">可核验(${VMAX})</th>
+        <th class="num">当期合计(${CMAX})</th><th class="center">台账(${LED})</th><th class="center">加分(${BON})</th>
+        <th class="num">试算总分</th><th class="center">等次</th><th></th></tr></thead>
+      <tbody>${rows.map((r, i) => `<tr data-row="${esc(r.college)}">
+        <td class="center muted">${i + 1}</td><td class="cell-strong">${esc(r.college)}</td><td class="num">${r.informants}</td>
+        <td><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="mini-bar ${(r.verify || 0) / VMAX >= .8 ? "" : (r.verify || 0) / VMAX >= .5 ? "low" : "bad"}" style="width:86px"><i style="width:${(r.verify || 0) / VMAX * 100}%"></i></div><span class="small">${num(r.verify)}</span></div></td>
+        <td class="num">${num(r.current)}</td>
+        <td class="center"><input class="input" style="width:66px;padding:5px 8px" type="number" min="0" max="${LED}" step="0.5" value="${r.ledger}" data-led ${agg ? "disabled" : ""}></td>
+        <td class="center"><input class="input" style="width:60px;padding:5px 8px" type="number" min="0" max="${BON}" step="0.5" value="${r.bonus}" data-bon ${agg ? "disabled" : ""}></td>
+        <td class="num"><b>${num(r.total)}</b></td><td class="center">${levelBadge(r.level)}</td>
+        <td>${agg ? `<span class="small muted">—</span>` : `<button class="btn sm" data-save="${esc(r.college)}">保存</button>`}</td></tr>`).join("")}</tbody>
+    </table></div>
+    <div class="card-pad small muted" style="border-top:1px solid var(--line-soft)">
+      台账 ${LED} 分＝名单备案 ${(cp.ledger || {}).roster ?? 4}＋培训 ${(cp.ledger || {}).training ?? 4}＋整改台账 ${(cp.ledger || {}).closing ?? 5}＋结果运用 ${(cp.ledger || {}).apply ?? 3}，需学院报送材料后核验；加分 ${BON} 分由学院申报、督导中心认定。总分上限 ${VMAX + SUS + LED + BON}。
+    </div>
+  </div>
+
+  <div class="grid mt18">
+    <div class="card"><div class="card-h"><h3>扣分项分解</h3><div class="desc">各维度得分（满分）</div></div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>学院</th><th class="num">2.1 人均有效</th><th class="num">2.2 按时</th><th class="num">2.3 突击</th>
+          <th class="num">3.1 有效率</th><th class="num">3.2 无效占比</th><th class="num">3.3 重复</th><th class="num">3.4 零有效</th></tr></thead>
+        <tbody>${rows.map(r => `<tr><td class="small cell-strong">${esc(r.college.replace("学院", ""))}</td>
+          <td class="num">${num(r.k21)}</td><td class="num">${num(r.k22)}</td><td class="num">${num(r.k23)}</td>
+          <td class="num">${num(r.k31)}</td><td class="num">${num(r.k32)}</td><td class="num">${num(r.k33)}</td><td class="num">${num(r.k34)}</td></tr>`).join("")}</tbody>
+      </table></div></div>
+    <div class="card"><div class="card-h"><h3>赋分规则</h3><div class="desc">扣完为止，同一事实不重复扣分</div></div>
+      <div class="card-pad small" style="line-height:1.95">
+        <div class="row between"><span>2.1 人均有效条数</span><b>${cw.per_capita ?? 10} 分</b></div><div class="muted">≥${ct.per_capita ?? 20} 条得满分，差满 ${tol.per_capita ?? 20} 条扣完</div>
+        <div class="row between mt8"><span>2.2 按时提交率（7 日内）</span><b>${cw.ontime ?? 9} 分</b></div><div class="muted">≥${((ct.ontime ?? .9) * 100).toFixed(0)}% 得满分，差满 ${((tol.ontime ?? .45) * 100).toFixed(0)} 个百分点扣完</div>
+        <div class="row between mt8"><span>2.3 集中突击占比</span><b>${cw.batch ?? 9} 分</b></div><div class="muted">≤${((ct.batch ?? .1) * 100).toFixed(0)}% 得满分，超满 ${((tol.batch ?? .45) * 100).toFixed(0)} 个百分点扣完</div>
+        <div class="row between mt8"><span>3.1 有效率</span><b>${cw.rate ?? 15} 分</b></div><div class="muted">≥${((ct.rate ?? .95) * 100).toFixed(0)}% 得满分，差满 ${((tol.rate ?? .3) * 100).toFixed(0)} 个百分点扣完</div>
+        <div class="row between mt8"><span>3.2 无效占比 / 3.3 重复率</span><b>${cw.invalid ?? 8} / ${cw.dup ?? 7} 分</b></div><div class="muted">≤${((ct.invalid ?? .05) * 100).toFixed(0)}% / ≤${((ct.dup ?? .1) * 100).toFixed(0)}% 得满分，按幅度扣分</div>
+        <div class="row between mt8"><span>3.4 零有效信息员</span><b>${cw.zero ?? 4} 分</b></div><div class="muted">0 人 ${zpts[0]} 分、1 人 ${zpts[1]} 分，每增 1 人再扣 ${zpts[2]} 分</div>
+      </div></div>
+  </div>`;
+
+  $$("[data-save]", v).forEach(btn => btn.addEventListener("click", async () => {
+    const tr = btn.closest("tr");
+    const led = Number($("[data-led]", tr).value || 0), bon = Number($("[data-bon]", tr).value || 0);
+    if (led < 0 || led > LED) return toast(`台账分应在 0—${LED} 之间`, true);
+    if (bon < 0 || bon > BON) return toast(`加分应在 0—${BON} 之间`, true);
+    try {
+      const r = await api(`/api/batches/${S.batch || 0}/ledger`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ college: btn.dataset.save, ledger: led, bonus: bon }),
+      });
+      S.sum.colleges = r.rows;
+      toast("已保存台账分"); renderExam(v);
+    } catch (e) { toast(e.message, true); }
+  }));
+}
+
+/* ---------------------------------------------------------------- 导出 */
+let previewLoaded = false;
+async function renderExport(v) {
+  const sl = scopeLabel();
+  v.innerHTML = `
+  ${sl ? `<div class="scope-note">当前统计范围：<b>${esc(sl)}</b>，导出台账与分析报告均按此口径生成（不含量化台账分）。</div>` : ""}
+  <div class="grid g3">
+    <div class="card card-pad">
+      <div class="badge info">Excel 工作簿</div>
+      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">七表合一的分析台账</h3>
+      <div class="small muted">说明与口径、学院汇总、信息员一览、无效清单、逐条判定、无效主因、学院考核试算。</div>
+      <button class="btn primary mt18" id="dl-xlsx">下载 .xlsx</button>
+    </div>
+    <div class="card card-pad">
+      <div class="badge plain">总结报告 · Markdown</div>
+      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">学期分析报告（可再编辑）</h3>
+      <div class="small muted">六部分结构：总体、无效结构、学院比较、信息员履职、考核试算、问题建议。</div>
+      <button class="btn mt18" id="dl-md">下载 .md</button>
+    </div>
+    <div class="card card-pad">
+      <div class="badge plain">总结报告 · HTML</div>
+      <h3 style="margin:12px 0 6px;font-size:16px;color:var(--navy)">可直接打印</h3>
+      <div class="small muted">适合会议投屏与打印。</div>
+      <button class="btn mt18" id="dl-html">下载 .html</button>
+    </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>报告预览</h3><div class="desc">与下载内容一致，随台账分实时更新</div></div>
+    <div class="card-pad"><div class="md" id="md-preview">加载中…</div></div>
+  </div>`;
+
+  $("#dl-xlsx").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/export.xlsx`));
+  $("#dl-md").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/report?format=md`));
+  $("#dl-html").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/report?format=html`));
+  try {
+    const d = await api(`/api/batches/${S.batch || 0}/report/preview`);
+    $("#md-preview").innerHTML = mdToHtml(d.md);
+  } catch (e) { $("#md-preview").textContent = "预览失败：" + e.message; }
+}
+
+function mdToHtml(md) {
+  const lines = md.split("\n");
+  let out = "", inTable = false;
+  for (let line of lines) {
+    if (line.startsWith("|")) {
+      const cells = line.replace(/\|/g, "\u0001").split("\u0001").slice(1, -1).map(s => s.trim());
+      if (cells.every(c => /^[-: ]+$/.test(c))) continue;
+      if (!inTable) { out += "<table><thead><tr>" + cells.map(c => `<th>${esc(c)}</th>`).join("") + "</tr></thead><tbody>"; inTable = true; }
+      else out += "<tr>" + cells.map(c => `<td>${esc(c)}</td>`).join("") + "</tr>";
+      continue;
+    }
+    if (inTable) { out += "</tbody></table>"; inTable = false; }
+    if (line.startsWith("## ")) out += `<h2>${esc(line.slice(3))}</h2>`;
+    else if (line.startsWith("# ")) out += `<h1>${esc(line.slice(2))}</h1>`;
+    else if (line.startsWith("> ")) out += `<blockquote>${esc(line.slice(2))}</blockquote>`;
+    else if (/^\d+\.\s/.test(line)) out += `<p style="margin:6px 0">${esc(line)}</p>`;
+    else if (line.trim()) out += `<p style="margin:8px 0">${esc(line.replace(/\*\*/g, ""))}</p>`;
+  }
+  if (inTable) out += "</tbody></table>";
+  return out;
+}
+
+/* ---------------------------------------------------------------- 问答 */
+const SUGGESTIONS = [
+  "本期整体有效率如何？哪些学院偏低？",
+  "无效反馈的主要原因是什么？",
+  "优秀信息员的候选名单和名额怎么定？",
+  "学院考核得分怎么算？本期谁靠后？",
+  "英语、体育等合班课怎么判重复？",
+  "下阶段整改应该抓哪几件事？",
+];
+async function renderChat(v) {
+  v.innerHTML = `
+  <div class="grid" style="grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start">
+    <div class="card chat">
+      <div class="card-h"><h3>数据问答</h3><div class="desc" id="chat-engine">本期数据与制度口径</div></div>
+      <div class="chat-body" id="chat-body"></div>
+      <div class="chat-input">
+        <div class="chips" id="sugs">${SUGGESTIONS.map(s => `<button class="chip">${esc(s)}</button>`).join("")}</div>
+        <div class="box"><textarea id="q" rows="1" placeholder="输入问题，回车发送（Shift+Enter 换行）"></textarea>
+          <button class="btn primary" id="send">发送</button></div>
+        <div class="small muted mt8">依据：本期数据、制度条款与当前规则参数。</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>本期数据摘要</h3></div>
+      <div class="card-pad small" style="line-height:1.95">
+        <div class="row between"><span class="muted">记录 / 有效</span><b>${int(S.sum.metrics.records)} / ${int(S.sum.metrics.valid)}</b></div>
+        <div class="row between mt8"><span class="muted">有效率</span><b>${pct(S.sum.metrics.rate)}</b></div>
+        <div class="row between mt8"><span class="muted">信息员 / 学院</span><b>${int(S.sum.metrics.informants)} 人 / ${S.sum.metrics.colleges} 院</b></div>
+        <div class="row between mt8"><span class="muted">零有效信息员</span><b>${int(S.sum.metrics.zero_persons)} 人</b></div>
+        <div class="row between mt8"><span class="muted">早于上课提交</span><b>${pct(S.sum.metrics.early_rate)}</b></div>
+        <div class="divider"></div>
+        <div class="muted">可查询</div>
+        <div class="mt8">· 有效率、无效原因、学院与信息员排名<br>· 判定标准、评优指标、考核扣分<br>· 整改重点与材料准备</div>
+      </div>
+    </div>
+  </div>`;
+
+  const body = $("#chat-body");
+  async function loadHistory() {
+    if (S.chat.loaded) return;
+    const h = await api(`/api/chat/${S.batch || 0}/history`);
+    if (!h.rows.length) {
+      body.innerHTML = `<div class="msg"><div class="avatar">答</div><div class="bubble">可查询本期有效率、无效原因、学院与信息员排名，以及判定和考核口径。</div></div>`;
+    } else {
+      body.innerHTML = h.rows.map(renderMsg).join("");
+      body.scrollTop = body.scrollHeight;
+    }
+    S.chat.loaded = true;
+  }
+  await loadHistory();
+  $$("#sugs .chip").forEach(c => c.addEventListener("click", () => { $("#q").value = c.textContent; send(); }));
+  $("#send").addEventListener("click", send);
+  $("#q").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+  $("#q").addEventListener("input", e => { e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px"; });
+
+  async function send() {
+    const q = $("#q").value.trim();
+    if (!q || S.chat.sending) return;
+    S.chat.sending = true; $("#send").disabled = true; $("#q").value = "";
+    body.insertAdjacentHTML("beforeend", `<div class="msg user"><div class="avatar">我</div><div class="bubble">${esc(q)}</div></div>`);
+    body.insertAdjacentHTML("beforeend", `<div class="msg" id="thinking"><div class="avatar">答</div><div class="bubble muted">正在检索本期数据…</div></div>`);
+    body.scrollTop = body.scrollHeight;
+    try {
+      const r = await api("/api/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ batch_id: S.batch || 0, question: q }),
+      });
+      $("#thinking")?.remove();
+      body.insertAdjacentHTML("beforeend", renderMsg({ role: "assistant", content: r.answer, sources: r.sources, engine: r.engine, notice: r.notice }));
+      $("#chat-engine").textContent = r.engine?.startsWith("ai") ? "外部接口作答 · " + r.engine.slice(3) : "本地规则问答";
+      body.scrollTop = body.scrollHeight;
+    } catch (e) {
+      $("#thinking")?.remove();
+      toast(e.message, true);
+    } finally {
+      S.chat.sending = false; $("#send").disabled = false;
+    }
+  }
+}
+function renderMsg(m) {
+  if (m.role === "user") return `<div class="msg user"><div class="avatar">我</div><div class="bubble">${esc(m.content)}</div></div>`;
+  const src = (m.sources || []).map(s => s === "本期数据" ? `<span class="badge plain">本期数据</span>` : `<span class="badge info">制度条款 ${esc(s.replace("kb-", ""))}</span>`).join("");
+  return `<div class="msg"><div class="avatar">答</div><div style="min-width:0"><div class="bubble">${esc(m.content)}</div>
+    <div class="meta">${src}${m.notice ? `<span class="muted">${esc(m.notice)}</span>` : ""}<span class="muted">${esc(m.at || "刚刚")}</span></div></div></div>`;
+}
+
+/* ---------------------------------------------------------------- 设置 */
+async function renderSettings(v) {
+  const st = await api("/api/state");
+  const s = st.settings, ai = s.ai || {}, ui = s.ui || {};
+  v.innerHTML = `
+  <div class="settings-grid">
+    <div>
+      <div class="card">
+        <div class="card-h"><h3>问答接口（可选）</h3><div class="desc">兼容 OpenAI 格式</div></div>
+        <div class="card-pad">
+          <div class="field"><label>接口地址</label>
+            <input class="input" id="s-base" value="${esc(ai.base_url || "")}" placeholder="https://api.openai.com/v1"></div>
+          <div class="field"><label>API Key</label>
+            <input class="input" id="s-key" type="password" value="${esc(ai.api_key || "")}" placeholder="留空则使用本地口径问答"></div>
+          <div class="grid g2">
+            <div class="field"><label>模型名称</label><input class="input" id="s-model" value="${esc(ai.model || "gpt-4o-mini")}"></div>
+            <div class="field"><label>温度</label><input class="input" id="s-temp" type="number" step="0.1" min="0" max="1" value="${ai.temperature ?? 0.2}"></div>
+          </div>
+          <div class="row mt12"><button class="btn" id="s-test">测试连接</button>
+            <span class="small muted" id="s-test-msg">未测试</span></div>
+          <div class="hint">兼容 OpenAI 格式接口。Key 仅保存在本机 config.json。</div>
+        </div>
+      </div>
+
+      <div class="card mt18">
+        <div class="card-h"><h3>展示信息</h3><div class="desc">用于页面与导出表头</div></div>
+        <div class="card-pad">
+          <div class="field"><label>单位名称</label><input class="input" id="u-org" value="${esc(ui.org_name || "")}"></div>
+          <div class="hint">判定阈值、优秀比例、考核分值在「规则配置」页调整。</div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="card-h"><h3>保存</h3></div>
+        <div class="card-pad">
+          <button class="btn primary" id="s-save" style="width:100%">保存设置</button>
+          <div class="hint mt12">保存后生效。判定与考核参数在「规则配置」调整。</div>
+          <div class="divider"></div>
+          <div class="small muted">当前问答模式</div>
+          <div class="mt8"><span class="badge ${ai.configured ? "ok" : "plain"}">${ai.configured ? "外部接口已启用" : "本地口径问答"}</span></div>
+        </div>
+      </div>
+      <div class="card mt18">
+        <div class="card-h"><h3>数据与隐私</h3></div>
+        <div class="card-pad small muted" style="line-height:1.9">
+          所有数据保存在本机 <span style="font-family:var(--mono)">data/</span> 目录，不上传云端。<br>
+          接入外部接口时，仅发送数据摘要、制度条款与问题，不发送姓名、学号。<br>
+          <span style="font-family:var(--mono)">config.json</span> 已加入 .gitignore。
+        </div>
+      </div>
+      <div class="card mt18">
+        <div class="card-h"><h3>关于</h3></div>
+        <div class="card-pad small muted" style="line-height:1.9">
+          教育督导中心信息员评教分析平台（本地版）<br>
+          数据口径依据《学生信息员随堂评教反馈有效性判定办法（试行）》《优秀学生信息员评定办法（试行）》《二级学院学生信息员管理考核标准（试行）》。
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  $("#s-test").addEventListener("click", async () => {
+    const payload = { ai: { base_url: $("#s-base").value.trim(), api_key: $("#s-key").value.trim(), model: $("#s-model").value.trim() } };
+    $("#s-test-msg").textContent = "测试中…";
+    try {
+      const r = await api("/api/settings/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      $("#s-test-msg").textContent = r.message;
+      toast(r.ok ? "接口连通" : r.message, !r.ok);
+    } catch (e) { $("#s-test-msg").textContent = e.message; toast(e.message, true); }
+  });
+  $("#s-save").addEventListener("click", async () => {
+    const payload = {
+      ai: { base_url: $("#s-base").value.trim(), api_key: $("#s-key").value.trim(), model: $("#s-model").value.trim(), temperature: Number($("#s-temp").value || 0.2) },
+      ui: { org_name: $("#u-org").value.trim() },
+    };
+    try {
+      const r = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      toast("设置已保存"); S.state.settings = r.settings;
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+
+/* ---------------------------------------------------------------- 规则配置 */
+const RULE_SECTIONS = [
+  {
+    title: "一、有效 / 无效判定", desc: "低于门槛即判无效",
+    items: [
+      { p: "judge.min_chars", l: "有效字数下限（字）", kind: "num", min: 3, max: 100, hint: "不含标点空格；建议 15" },
+      { p: "judge.min_cats", l: "教学要素维度下限（类）", kind: "num", min: 0, max: 5, hint: "0=不要求；1=至少命中 1 类（现行）" },
+      { p: "judge.dup_invalid", l: "整段相同判无效次数", kind: "num", min: 2, max: 20, hint: "与他人逐字相同达该次数即无效，现行 3 次" },
+      { p: "judge.min_score", l: "质量分下限（分）", kind: "num", min: 0, max: 100, hint: "低于该分判无效，现行 45" },
+      { p: "judge.role_invalid", l: "教师口吻直接判无效", kind: "bool", hint: "命中“我的教学/我后续需”等表述" },
+    ],
+  },
+  {
+    title: "二、单条反馈质量分", desc: "合计建议 100，按比例缩放",
+    items: [
+      { p: "quality.weights.len", l: "篇幅（分）", kind: "num", step: 1 },
+      { p: "quality.weights.cat", l: "要素维度（分）", kind: "num", step: 1 },
+      { p: "quality.weights.spec", l: "具体性（分）", kind: "num", step: 1 },
+      { p: "quality.weights.orig", l: "原创性（分）", kind: "num", step: 1 },
+      { p: "quality.weights.norm", l: "规范性（分）", kind: "num", step: 1 },
+      { p: "quality.grade.A", l: "A 级分数线", kind: "num", step: 1, hint: "≥该分为优质" },
+      { p: "quality.grade.B", l: "B 级分数线", kind: "num", step: 1 },
+      { p: "quality.grade.C", l: "C 级分数线", kind: "num", step: 1, hint: "低于 C 为无效" },
+      { p: "quality.len_brackets", l: "篇幅分档（字数:得分）", kind: "pairs", wide: true, hint: "如 8:0, 15:6, 25:11, 40:16, 60:19, 10000:20" },
+      { p: "quality.cat_points", l: "要素维度得分（0—5 类）", kind: "list", wide: true, hint: "逗号分隔，依次对应命中 0/1/2/3/4/5 类" },
+      { p: "quality.spec_points.course", l: "点出课程名（分）", kind: "num" },
+      { p: "quality.spec_points.detail", l: "具体细节（分）", kind: "num" },
+      { p: "quality.spec_points.concrete", l: "含数字/实例（分）", kind: "num" },
+      { p: "quality.spec_points.long", l: "长文本（分）", kind: "num" },
+      { p: "quality.orig.dup_soft", l: "轻度重复原创分", kind: "num", hint: "与他人相同 2 次时取该分" },
+      { p: "quality.orig.tpl_high", l: "高模板句占比分", kind: "num" },
+      { p: "quality.orig.tpl_mid", l: "中模板句占比分", kind: "num" },
+      { p: "quality.orig.self_dup_penalty", l: "同课程自重复扣分", kind: "num" },
+      { p: "quality.norm.trunc_penalty", l: "语句未完成扣分", kind: "num" },
+      { p: "quality.norm.long_text", l: "“长文本”起算字数", kind: "num" },
+    ],
+  },
+  {
+    title: "三、信息员评优", desc: "六维合计 100；名额＝学院人数×比例",
+    items: [
+      { p: "informant.weights.coverage", l: "数量覆盖（分）", kind: "num" },
+      { p: "informant.weights.rate", l: "有效性（分）", kind: "num" },
+      { p: "informant.weights.quality", l: "内容质量（分）", kind: "num" },
+      { p: "informant.weights.orig", l: "原创性（分）", kind: "num" },
+      { p: "informant.weights.constr", l: "建设性（分）", kind: "num" },
+      { p: "informant.weights.norm", l: "规范性（分）", kind: "num" },
+      { p: "informant.excellent.score", l: "优秀：综合得分≥", kind: "num", min: 0, max: 100 },
+      { p: "informant.excellent.rate", l: "优秀：有效率≥（%）", kind: "num", min: 0, max: 100 },
+      { p: "informant.excellent.valid", l: "优秀：有效条数≥", kind: "num", min: 0 },
+      { p: "informant.good", l: "良好分数线", kind: "num", min: 0, max: 100 },
+      { p: "informant.pass", l: "合格分数线", kind: "num", min: 0, max: 100 },
+      { p: "informant.fail_rate", l: "不合格：有效率＜（%）", kind: "num", min: 0, max: 100 },
+      { p: "informant.quota_rate", l: "优秀名额比例（%）", kind: "pct", min: 1, max: 50, hint: "每学年由督导中心发文确定，现行按 15% 示例" },
+      { p: "informant.coverage_points.valid", l: "有效条数分档", kind: "list", wide: true, hint: "对应 1/3/6/10/15/20 条，如 1,3,5,7,9,10" },
+      { p: "informant.coverage_points.course", l: "课程门数分档", kind: "list", wide: true, hint: "对应 1/2/4/6/8 门，如 1,2,4,5,6" },
+      { p: "informant.coverage_points.week", l: "覆盖周次分档", kind: "list", wide: true, hint: "对应 1/4/7/10 周，如 1,2,3,4" },
+    ],
+  },
+  {
+    title: "四、学院考核", desc: "可核验＋暂缓＋台账＋加分；按分值占比映射",
+    items: [
+      { p: "college.weights.per_capita", l: "2.1 人均有效（分）", kind: "num" },
+      { p: "college.weights.ontime", l: "2.2 按时提交（分）", kind: "num" },
+      { p: "college.weights.batch", l: "2.3 集中突击（分）", kind: "num" },
+      { p: "college.weights.rate", l: "3.1 有效率（分）", kind: "num" },
+      { p: "college.weights.invalid", l: "3.2 无效占比（分）", kind: "num" },
+      { p: "college.weights.dup", l: "3.3 模板重复（分）", kind: "num" },
+      { p: "college.weights.zero", l: "3.4 零有效（分）", kind: "num" },
+      { p: "college.targets.per_capita", l: "2.1 目标：人均有效（条）", kind: "num", step: 1, hint: "达标得满分，每少 1 条按容差扣分" },
+      { p: "college.targets.ontime", l: "2.2 目标：7日内提交率（%）", kind: "pct" },
+      { p: "college.targets.batch", l: "2.3 目标：突击占比≤（%）", kind: "pct" },
+      { p: "college.targets.rate", l: "3.1 目标：有效率≥（%）", kind: "pct" },
+      { p: "college.targets.invalid", l: "3.2 目标：无效占比≤（%）", kind: "pct" },
+      { p: "college.targets.dup", l: "3.3 目标：重复率≤（%）", kind: "pct" },
+      { p: "college.tolerances.per_capita", l: "2.1 容差（条）", kind: "num", hint: "差满该值扣完该项" },
+      { p: "college.tolerances.ontime", l: "2.2 容差（百分点）", kind: "pct" },
+      { p: "college.tolerances.batch", l: "2.3 容差（百分点）", kind: "pct" },
+      { p: "college.tolerances.rate", l: "3.1 容差（百分点）", kind: "pct" },
+      { p: "college.tolerances.invalid", l: "3.2 容差（百分点）", kind: "pct" },
+      { p: "college.tolerances.dup", l: "3.3 容差（百分点）", kind: "pct" },
+      { p: "college.zero_points", l: "3.4 零有效扣分（0人/1人/每增1人）", kind: "list", wide: true, hint: "如 4,2,1" },
+      { p: "college.suspended.equip", l: "1.1 配备率（暂缓，分）", kind: "num" },
+      { p: "college.suspended.reply", l: "4.1 回复率（暂缓，分）", kind: "num" },
+      { p: "college.ledger.roster", l: "台账：名册（分）", kind: "num" },
+      { p: "college.ledger.training", l: "台账：培训（分）", kind: "num" },
+      { p: "college.ledger.closing", l: "台账：学期收口（分）", kind: "num" },
+      { p: "college.ledger.apply", l: "台账：结果运用（分）", kind: "num" },
+      { p: "college.bonus", l: "加分上限（分）", kind: "num" },
+      { p: "college.grade.excellent", l: "等次：优秀≥", kind: "num" },
+      { p: "college.grade.good", l: "等次：良好≥", kind: "num" },
+      { p: "college.grade.pass", l: "等次：合格≥", kind: "num" },
+      { p: "college.grade.basic", l: "等次：基本合格≥", kind: "num" },
+    ],
+  },
+];
+
+function rgGet(o, path) {
+  return path.split(".").reduce((a, k) => (a == null ? a : a[k]), o);
+}
+function rgSet(o, path, val) {
+  const ks = path.split("."), last = ks.pop();
+  let t = o;
+  ks.forEach(k => { if (t[k] == null || typeof t[k] !== "object") t[k] = {}; t = t[k]; });
+  t[last] = val;
+}
+function rfId(p) { return "rf-" + p.replace(/\./g, "-"); }
+function rfField(f, rules) {
+  const v = rgGet(rules, f.p), id = rfId(f.p);
+  let inner = "";
+  if (f.kind === "bool") {
+    inner = `<label class="check"><input type="checkbox" id="${id}" ${v ? "checked" : ""}> 启用</label>`;
+  } else if (f.kind === "pairs") {
+    inner = `<input class="input" id="${id}" value="${esc((v || []).map(p => p[0] + ":" + p[1]).join(", "))}">`;
+  } else if (f.kind === "list") {
+    inner = `<input class="input" id="${id}" value="${esc((v || []).join(", "))}">`;
+  } else if (f.kind === "pct") {
+    inner = `<input class="input" id="${id}" type="number" step="1" value="${Number((v * 100).toFixed(2))}">`;
+  } else {
+    inner = `<input class="input" id="${id}" type="number" step="${f.step || 0.1}" ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""} value="${esc(v)}">`;
+  }
+  return `<div class="field ${f.wide ? "wide" : ""}"><label>${esc(f.l)}</label>${inner}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ""}</div>`;
+}
+function rfRead(f, rules) {
+  const el = $("#" + rfId(f.p));
+  if (!el) return;
+  if (f.kind === "bool") return rgSet(rules, f.p, el.checked);
+  if (f.kind === "pairs") {
+    const pairs = el.value.split(",").map(x => x.trim()).filter(Boolean).map(x => {
+      const [a, b] = x.split(":").map(t => Number(t.trim()));
+      return [a, b];
+    }).filter(p => p.length === 2 && !Number.isNaN(p[0]) && !Number.isNaN(p[1]));
+    return rgSet(rules, f.p, pairs);
+  }
+  if (f.kind === "list") {
+    return rgSet(rules, f.p, el.value.split(",").map(x => Number(x.trim())).filter(x => !Number.isNaN(x)));
+  }
+  const n = Number(el.value);
+  if (Number.isNaN(n)) return;
+  rgSet(rules, f.p, f.kind === "pct" ? n / 100 : n);
+}
+
+async function renderRules(v) {
+  const data = await api("/api/rules");
+  S.rules = data.rules;
+  const rules = data.rules, map = data.college_map || {};
+  v.innerHTML = `
+  <div class="settings-grid">
+    <div>
+      ${RULE_SECTIONS.map((sec, i) => `
+      <div class="card mt18">
+        <div class="card-h"><h3>${esc(sec.title)}</h3><div class="desc">${esc(sec.desc)}</div></div>
+        <div class="card-pad">
+          <div class="grid g2">${sec.items.map(f => rfField(f, rules)).join("")}</div>
+        </div>
+      </div>`).join("")}
+      <div class="card mt18">
+        <div class="card-h"><h3>五、学院代码映射</h3><div class="desc">源表未填学院时按学号识别</div></div>
+        <div class="card-pad">
+          <div class="tag-list">${Object.entries(map).map(([k, n]) => `<span class="badge plain">${esc(k)} ${esc(n)}</span>`).join("")}</div>
+          <div class="hint">源表已填写「学生信息员学院」时以源表为准。学院新设、合并或代码变化，改 engine.py 的 COLLEGE_MAP 后重启。</div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="card-h"><h3>保存与应用</h3></div>
+        <div class="card-pad">
+          <label class="check" style="margin-bottom:12px"><input type="checkbox" id="r-recalc" checked> 保存后按新规则重算全部已导入批次</label>
+          <button class="btn primary" id="r-save" style="width:100%">保存并应用</button>
+          <div class="row mt12" style="gap:8px">
+            <button class="btn sm" id="r-export">导出规则 JSON</button>
+            <button class="btn sm" id="r-import">导入 JSON</button>
+            <button class="btn sm ghost" id="r-reset">恢复默认</button>
+          </div>
+          <input type="file" id="r-file" accept=".json,application/json" style="display:none">
+          <div id="r-msg" class="hint mt12">保存后写入本机 config.json。</div>
+          <div class="divider"></div>
+          <div class="small muted">快速核对</div>
+          <div class="hint" id="r-preview"></div>
+        </div>
+      </div>
+      <div class="card mt18">
+        <div class="card-h"><h3>当前口径摘要</h3></div>
+        <div class="card-pad small" style="line-height:1.95" id="r-summary"></div>
+      </div>
+    </div>
+  </div>`;
+
+  const refreshPreview = () => {
+    const r = {};
+    RULE_SECTIONS.forEach(sec => sec.items.forEach(f => rfRead(f, r)));
+    const merged = deepMerge(JSON.parse(JSON.stringify(rules)), r);
+    const wq = merged.quality.weights, wi = merged.informant.weights, wc = merged.college.weights;
+    $("#r-preview").innerHTML =
+      `质量分权重合计 <b>${Object.values(wq).reduce((a, b) => a + Number(b), 0)}</b>；` +
+      `信息员六维合计 <b>${Object.values(wi).reduce((a, b) => a + Number(b), 0)}</b>；` +
+      `学院可核验合计 <b>${Object.values(wc).reduce((a, b) => a + Number(b), 0)}</b>；` +
+      `总分 <b>${Object.values(wc).reduce((a, b) => a + Number(b), 0) + Number(merged.college.suspended.equip) + Number(merged.college.suspended.reply) + Object.values(merged.college.ledger).reduce((a, b) => a + Number(b), 0)}</b>（不含加分）。`;
+  };
+  const deepMerge = (a, b) => {
+    const out = JSON.parse(JSON.stringify(a));
+    Object.keys(b || {}).forEach(k => {
+      if (b[k] && typeof b[k] === "object" && !Array.isArray(b[k])) out[k] = deepMerge(out[k] || {}, b[k]);
+      else out[k] = b[k];
+    });
+    return out;
+  };
+  const collect = () => {
+    const patch = {};
+    RULE_SECTIONS.forEach(sec => sec.items.forEach(f => rfRead(f, patch)));
+    return deepMerge(rules, patch);
+  };
+  $$("#view input").forEach(el => el.addEventListener("change", refreshPreview));
+  refreshPreview();
+
+  $("#r-save").addEventListener("click", async () => {
+    const next = collect();
+    const btn = $("#r-save"); btn.disabled = true; btn.textContent = "保存中…";
+    try {
+      const r = await api("/api/rules", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rules: next, recalc: $("#r-recalc").checked }),
+      });
+      const rec = r.recalc || {};
+      const warn = (r.warnings || []).length ? `；提示：${r.warnings.join("；")}` : "";
+      $("#r-msg").innerHTML = `已保存。${rec.ok != null ? `重算成功 ${rec.ok} 个批次${(rec.failed || []).length ? `，失败 ${rec.failed.length} 个` : ""}` : "未重算历史批次"}${esc(warn)}`;
+      toast(`规则已保存${rec.ok != null ? `，重算 ${rec.ok} 个批次` : ""}`);
+      S.state = await api("/api/state");
+      if (S.batch || S.scope.mode !== "batch") await loadSummary();
+      renderBatchSelect();
+    } catch (e) { toast(e.message, true); $("#r-msg").textContent = e.message; }
+    btn.disabled = false; btn.textContent = "保存并应用";
+  });
+
+  $("#r-reset").addEventListener("click", async () => {
+    if (!confirm("恢复为三份试行制度的默认参数？已导入批次需要重新计算才会变化。")) return;
+    try {
+      await api("/api/rules/reset", { method: "POST" });
+      toast("已恢复默认参数");
+      if ($("#r-recalc") && $("#r-recalc").checked) {
+        const rc = await api("/api/recalc", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        toast(`已恢复默认并重算 ${rc.ok} 个批次`);
+      }
+      S.state = await api("/api/state");
+      if (S.batch || S.scope.mode !== "batch") await loadSummary();
+      await renderRules(v);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#r-export").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(collect(), null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "rules-config.json"; a.click();
+    URL.revokeObjectURL(a.href); toast("已导出 rules-config.json");
+  });
+
+  $("#r-import").addEventListener("click", () => $("#r-file").click());
+  $("#r-file").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const obj = JSON.parse(await f.text());
+      if (!confirm("导入后将覆盖当前参数并立即生效，是否继续？")) return;
+      const r = await api("/api/rules", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rules: obj.rules || obj, recalc: true }) });
+      toast(`已导入规则，重算 ${(r.recalc || {}).ok || 0} 个批次`);
+      await renderRules(v);
+    } catch (err) { toast("导入失败：" + err.message, true); }
+    e.target.value = "";
+  });
+
+  // 摘要卡
+  const gate = rules.informant.excellent;
+  $("#r-summary").innerHTML = `
+    有效：字数≥${rules.judge.min_chars}、要素≥${rules.judge.min_cats} 类、整段相同≥${rules.judge.dup_invalid} 次判无效、质量分≥${rules.judge.min_score}。<br>
+    等级：A≥${rules.quality.grade.A}、B≥${rules.quality.grade.B}、C≥${rules.quality.grade.C}，其余无效。<br>
+    优秀：得分≥${gate.score}、有效率≥${gate.rate}%、有效≥${gate.valid} 条，名额 ${(rules.informant.quota_rate * 100).toFixed(0)}%。<br>
+    学院：可核验 ${Object.values(rules.college.weights).reduce((a, b) => a + Number(b), 0)} 分＋暂缓 ${Number(rules.college.suspended.equip) + Number(rules.college.suspended.reply)} 分＋台账 ${Object.values(rules.college.ledger).reduce((a, b) => a + Number(b), 0)} 分；等次 ${rules.college.grade.excellent}/${rules.college.grade.good}/${rules.college.grade.pass}/${rules.college.grade.basic}。`;
+}
+
+/* ================================================================ 信息员：我的反馈 / 继续评教 */
+async function renderMy(v) {
+  const d = await api("/api/my/summary");
+  const mineRows = (await api("/api/my/records")).rows || [];
+  const info = d.info || {};
+  const rate = d.rate == null ? "—" : pct(d.rate);
+  const terms = (d.terms || []).map(t => `<span class="badge plain">${esc(t.label)} ${int(t.records)} 条</span>`).join(" ");
+  const inv = d.invalid_rows || [];
+  const college = d.college_board || [];
+  const cls = d.class_board || [];
+  v.innerHTML = `
+  ${S.me.must_change ? `<div class="scope-note">首次登录请先修改密码，避免账号被盗用。</div>` : ""}
+  <div class="kpis">
+    <div class="kpi"><div class="lab">累计提交</div><div class="val">${int(d.records)}<small>条</small></div>
+      <div class="foot">有效 <b>${int(d.valid)}</b> · 无效 <b>${int(d.invalid)}</b></div></div>
+    <div class="kpi accent"><div class="lab">有效率</div><div class="val">${rate}</div>
+      <div class="foot">按《有效性判定办法》逐条判定</div></div>
+    <div class="kpi"><div class="lab">学院排名</div><div class="val">${d.college_rank || "—"}<small>${d.college_total ? " / " + d.college_total : ""}</small></div>
+      <div class="foot">${esc(info.college || S.me.college || "—")}</div></div>
+    <div class="kpi"><div class="lab">班级排名</div><div class="val">${d.class_rank || "—"}<small>${d.class_total ? " / " + d.class_total : ""}</small></div>
+      <div class="foot">${esc(info.class_name || "未设置班级")}</div></div>
+  </div>
+
+  <div class="grid g2 mt18">
+    <div class="card">
+      <div class="card-h"><h3>我的履职概括</h3><div class="desc">页面提交 ${int(d.submitted || 0)} 条，待归集 ${int(d.pending || 0)} 条</div></div>
+      <div class="card-pad">
+        <div class="row between"><span>综合等级</span><span>${levelBadge(d.level || "—")}${d.score != null ? ` <b>${num(d.score)}</b> 分` : ""}</span></div>
+        <div class="row between mt12"><span>覆盖学期</span><span class="small muted">${terms || "—"}</span></div>
+        <div class="hint mt12">排名按全部已导入数据计算；等级与优秀评定以督导中心公布的学期/学年结果为准。</div>
+        <div class="mt18"><a class="btn primary" href="#submit">继续评教</a></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>本院通报</h3><div class="desc">各学院有效率</div></div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>学院</th><th class="num">反馈数</th><th class="num">有效率</th></tr></thead>
+        <tbody>${college.length ? college.map(r => `<tr${r.college === (info.college || S.me.college) ? ' style="background:#f4f8fc"' : ""}>
+          <td class="small">${esc(r.college)}</td><td class="num">${int(r.records)}</td><td class="num">${pct(r.rate)}</td></tr>`).join("")
+          : `<tr><td colspan="3" class="muted" style="text-align:center;padding:24px">暂无数据</td></tr>`}</tbody>
+      </table></div>
+    </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>本班通报</h3><div class="desc">${esc(info.class_name || "未设置班级")} · 同班信息员对比</div></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>信息员</th><th class="num">提交</th><th class="num">有效</th><th class="num">有效率</th><th class="num">综合得分</th><th class="center">等级</th></tr></thead>
+      <tbody>${cls.length ? cls.map(r => `<tr${r.self ? ' style="background:#f4f8fc"' : ""}>
+        <td class="cell-strong">${esc(r.name)}${r.self ? "（我）" : ""}</td><td class="num">${int(r.n)}</td>
+        <td class="num">${int(r.valid)}</td><td class="num">${pct(r.rate)}</td><td class="num">${num(r.score)}</td>
+        <td class="center">${levelBadge(r.level)}</td></tr>`).join("")
+        : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">暂无同班数据</td></tr>`}</tbody>
+    </table></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>我的评教明细</h3>
+      <div class="desc">共 ${mineRows.length} 条 · 含本人提交的评价原文，点「查看」可看完整内容</div></div>
+    <div class="table-wrap"><table class="data compact">
+      <thead><tr><th>学期</th><th>课程</th><th>任课教师</th><th>上课时间</th><th>上课地点</th>
+        <th>提交时间</th><th class="center">结论</th><th class="center">等级</th><th class="num">质量分</th><th></th></tr></thead>
+      <tbody>${mineRows.length ? mineRows.map((r, i) => `<tr>
+        <td class="small muted nowrap">${esc(r.term || "—")}</td>
+        <td class="cell-strong small">${esc(r.course)}</td>
+        <td class="small">${esc(r.teacher)}</td>
+        <td class="small muted">${esc(r.class_time)}</td>
+        <td class="small muted">${esc(r.class_place || "—")}</td>
+        <td class="small muted nowrap">${esc(r.submit_time)}</td>
+        <td class="center">${r.status === "待归集" ? '<span class="badge info">待归集</span>'
+          : (r.valid === "有效" ? '<span class="badge ok">有效</span>' : '<span class="badge bad">无效</span>')}</td>
+        <td class="center">${r.grade ? gradeBadge(r.grade) : '<span class="muted">—</span>'}</td>
+        <td class="num">${r.score == null ? "—" : num(r.score)}</td>
+        <td class="nowrap"><span class="linkish small" data-mine="${i}">查看</span></td></tr>`).join("")
+        : `<tr><td colspan="10" class="muted" style="text-align:center;padding:24px">还没有评教记录</td></tr>`}</tbody>
+    </table></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>我的无效条目</h3><div class="desc">无效条目单独汇总，原文可在上面「评教明细」里查看</div></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>课程</th><th>任课教师</th><th>上课时间</th><th>提交时间</th><th>无效主因</th><th class="num">质量分</th></tr></thead>
+      <tbody>${inv.length ? inv.map(r => `<tr><td class="cell-strong">${esc(r.course)}</td><td>${esc(r.teacher)}</td>
+        <td class="small muted">${esc(r.class_time)}</td><td class="small muted">${esc(r.submit_time)}</td>
+        <td><span class="badge bad">${esc(r.reason || "无效")}</span></td><td class="num">${r.score == null ? "—" : num(r.score)}</td></tr>`).join("")
+        : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">没有无效记录，履职情况良好</td></tr>`}</tbody>
+    </table></div>
+  </div>`;
+
+  $$("[data-mine]").forEach(el => el.addEventListener("click", () => myRecordDrawer(mineRows[Number(el.dataset.mine)])));
+}
+
+function myRecordDrawer(r) {
+  if (!r) return;
+  const badge = r.status === "待归集" ? '<span class="badge info">待归集</span>'
+    : (r.valid === "有效" ? '<span class="badge ok">有效反馈</span>' : '<span class="badge bad">无效反馈</span>');
+  openDrawer("我的评教记录", `<div class="row between">
+      <div>${badge} ${r.grade ? gradeBadge(r.grade) : ""} ${r.main_reason ? `<span class="badge bad">${esc(r.main_reason)}</span>` : ""}</div>
+      <b style="font-size:20px;color:var(--navy)">${r.score == null ? "—" : num(r.score)}<span class="small muted"> 分</span></b></div>
+    <div class="divider"></div>
+    <dl class="kv">
+      <dt>学期</dt><dd>${esc(r.term || "—")}</dd>
+      <dt>课程</dt><dd>${esc(r.course)}</dd>
+      <dt>任课教师</dt><dd>${esc(r.teacher)}</dd>
+      <dt>上课时间</dt><dd>${esc(r.class_time || "—")}</dd>
+      <dt>上课地点</dt><dd>${esc(r.class_place || "—")}</dd>
+      <dt>提交时间</dt><dd>${esc(r.submit_time || "—")}</dd>
+      <dt>有效字数</dt><dd>${int(r.nchar)} 字</dd>
+      <dt>判定说明</dt><dd>${esc(r.reason || "待督导中心归集判定")}</dd>
+    </dl>
+    <div class="mt18 small muted">我的评价原文</div>
+    <div class="quote mt8">${esc(r.text || "（无）")}</div>`);
+}
+
+/* ---------------------------------------------------------------- 可搜索下拉（能选能写） */
+function comboMarkup(id, ph) {
+  return `<div class="combo" id="${id}-wrap">
+    <input class="input" id="${id}" autocomplete="off" placeholder="${esc(ph)}">
+    <span class="combo-caret"></span>
+    <div class="combo-list" id="${id}-list" hidden></div>
+  </div>`;
+}
+
+function _cNorm(s) { return String(s || "").toLowerCase().replace(/[\s·.．\-—_（）()：:，,、]/g, ""); }
+
+function _cScore(q, s) {
+  const a = _cNorm(q), b = _cNorm(s);
+  if (!a) return 1;
+  if (b === a) return 120;
+  if (b.startsWith(a)) return 100;
+  if (b.includes(a)) return 88;
+  const setA = new Set(a), setB = new Set(b);
+  let hit = 0; setA.forEach(ch => { if (setB.has(ch)) hit++; });
+  if (!hit) return 0;
+  const r = hit / setA.size * 0.62 + hit / setB.size * 0.38;
+  return r * 70;                       // 形近/部分重合的弱匹配
+}
+
+/* items: 字符串数组，或 {v, label, sub, ...} 对象数组；返回 {get, set, selected} */
+function bindCombo(id, items, opts = {}) {
+  const input = $("#" + id), list = $("#" + id + "-list");
+  const data = (items || []).map(x => typeof x === "string" ? { v: x, label: x } : x);
+  let cur = -1, shown = [], selected = null;
+  const emptyText = opts.empty || "没有候选，直接输入即可";
+
+  const render = (q) => {
+    const scored = q
+      ? data.map(it => ({ it, s: _cScore(q, it.label || it.v) })).filter(x => x.s >= 26).sort((a, b) => b.s - a.s)
+      : data.map(it => ({ it, s: 1 }));
+    shown = scored.slice(0, 8).map(x => x.it);
+    cur = -1;
+    list.innerHTML = shown.length
+      ? shown.map((it, i) => `<div class="combo-item" data-i="${i}">${esc(it.label || it.v)}${it.sub ? `<span class="sub">${esc(it.sub)}</span>` : ""}</div>`).join("")
+        + `<div class="combo-empty">没有合适的？继续输入将按手写内容保存</div>`
+      : `<div class="combo-empty">${esc(emptyText)}</div>`;
+    list.hidden = false;
+  };
+  const pick = (it) => {
+    selected = it;
+    input.value = it.v;
+    list.hidden = true;
+    if (opts.onPick) opts.onPick(it);
+  };
+  const highlight = () => {
+    $$(".combo-item", list).forEach(el => el.classList.toggle("on", Number(el.dataset.i) === cur));
+  };
+
+  input.addEventListener("focus", () => render(input.value.trim() === (selected?.v || "") ? "" : input.value.trim()));
+  input.addEventListener("input", () => { selected = null; if (opts.onInput) opts.onInput(); render(input.value.trim()); });
+  input.addEventListener("keydown", e => {
+    if (list.hidden) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); cur = Math.min(shown.length - 1, cur + 1); highlight(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); cur = Math.max(0, cur - 1); highlight(); }
+    else if (e.key === "Enter") { if (cur >= 0 && shown[cur]) { e.preventDefault(); pick(shown[cur]); } }
+    else if (e.key === "Escape") { list.hidden = true; }
+  });
+  list.addEventListener("mousedown", e => {
+    const el = e.target.closest(".combo-item");
+    if (el) { e.preventDefault(); pick(shown[Number(el.dataset.i)]); }
+  });
+  document.addEventListener("click", e => { if (!e.target.closest("#" + id + "-wrap")) list.hidden = true; });
+
+  return { input, get: () => input.value.trim(), selected: () => selected, set: v => { input.value = v || ""; } };
+}
+
+function _pad2(n) { return String(n).padStart(2, "0"); }
+
+/* 上课时间候选：历史填写 + 近 10 天常见节次 */
+function timeCandidates(history) {
+  const out = new Set(history || []);
+  const periods = ["第1-2节", "第3-4节", "第5-6节", "第7-8节", "第9-10节"];
+  const now = new Date();
+  for (let d = 0; d < 10; d++) {
+    const dt = new Date(now.getTime() - d * 86400000);
+    const s = `${dt.getFullYear()}-${_pad2(dt.getMonth() + 1)}-${_pad2(dt.getDate())}`;
+    periods.forEach(p => out.add(`${s} ${p}`));
+  }
+  return Array.from(out);
+}
+
+async function renderSubmit(v) {
+  const rows = (await api("/api/my/feedback")).rows || [];
+  const opt = await api("/api/my/options");
+  const teachers = (opt.teachers || []).map(t => ({ v: t.n, label: t.n, sub: `${t.t}${t.c ? " · " + t.c : ""}`, tid: t.t, college: t.c }));
+  const courses = (opt.courses || []).map(c => ({ v: c, label: c }));
+  const times = timeCandidates(opt.times).map(t => ({ v: t, label: t }));
+  const places = (opt.places || []).map(p => ({ v: p, label: p }));
+
+  v.innerHTML = `
+  <div class="grid g2">
+    <div class="card">
+      <div class="card-h"><h3>提交随堂评教</h3><div class="desc">下拉可选，找不到就直接输入；提交后不可修改</div></div>
+      <div class="card-pad">
+        <div class="grid g2">
+          <div class="field"><label>课程名称 *</label>${comboMarkup("f-course", "输入或选择课程，如 导游业务")}</div>
+          <div class="field"><label>任课教师 *</label>${comboMarkup("f-teacher", "输入或选择教师姓名")}
+            <div class="small muted" id="f-tidhint" style="margin-top:4px">工号由系统按姓名自动匹配</div></div>
+        </div>
+        <div class="grid g2 mt12">
+          <div class="field"><label>上课时间 *</label>${comboMarkup("f-time", "如 2026-11-26 第3-4节")}</div>
+          <div class="field"><label>上课地点 *</label>${comboMarkup("f-place", "如 教学楼 A302")}</div>
+        </div>
+        <div class="field mt12"><label>评价内容 * <span class="muted small" id="f-count">0 字</span></label>
+          <textarea class="input" id="f-content" rows="7" placeholder="请写清本节课的教学内容、讲解方式、课堂组织与您的收获，不少于 15 字。"></textarea></div>
+        <div class="row mt18"><button class="btn primary" id="f-submit">提交反馈</button>
+          <span class="small muted">提交后进入待归集队列，由督导中心归集判定</span></div>
+        <div class="hint mt12">本平台只接收信息员本人提交；已提交内容不能修改，如确需更正请联系督导中心。</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>我的提交记录</h3><div class="desc">共 ${rows.length} 条</div></div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>课程</th><th>上课时间</th><th>上课地点</th><th>提交时间</th><th class="center">状态</th></tr></thead>
+        <tbody>${rows.length ? rows.map(r => `<tr><td class="cell-strong">${esc(r.course)}</td>
+          <td class="small muted">${esc(r.class_time)}</td><td class="small muted">${esc(r.class_place || "—")}</td>
+          <td class="small muted">${esc(r.submit_time)}</td>
+          <td class="center"><span class="badge ${r.status === "已归集" ? "ok" : "info"}">${esc(r.status)}</span></td></tr>`).join("")
+          : `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">还没有提交过反馈</td></tr>`}</tbody>
+      </table></div>
+    </div>
+  </div>`;
+
+  const hint = $("#f-tidhint");
+  const courseCombo = bindCombo("f-course", courses, {
+    onPick: (it) => {
+      const tnames = (opt.course_teacher || {})[it.v] || [];
+      if (tnames.length === 1) { teacherCombo.set(tnames[0]); showTid(tnames[0]); }
+    },
+  });
+  const teacherCombo = bindCombo("f-teacher", teachers, { onPick: (it) => showTid(it.v, it.tid) });
+  bindCombo("f-time", times);
+  bindCombo("f-place", places, { empty: "还没有历史地点，直接输入保存后会自动记住" });
+
+  function showTid(name, tid) {
+    if (!name) { hint.textContent = "工号由系统按姓名自动匹配"; return; }
+    const found = (tid && teachers.find(t => t.tid === tid)) || teachers.find(t => t.v === name);
+    if (found) hint.innerHTML = `工号 ${esc(found.tid)} <span class="muted">· 已自动匹配</span>`;
+    else hint.innerHTML = `<span class="muted">工号提交时由后台按姓名自动匹配，无需填写</span>`;
+  }
+  teacherCombo.input.addEventListener("blur", () => showTid(teacherCombo.get()));
+
+  const ta = $("#f-content");
+  ta.addEventListener("input", () => { $("#f-count").textContent = `${ta.value.trim().length} 字`; });
+  $("#f-submit").addEventListener("click", async () => {
+    const sel = teacherCombo.selected();
+    const body = {
+      course: courseCombo.get(), teacher: teacherCombo.get(),
+      teacher_id: sel ? (sel.tid || "") : "",
+      class_time: $("#f-time").value.trim(), class_place: $("#f-place").value.trim(),
+      content: ta.value.trim(),
+    };
+    if (!body.course || !body.teacher || !body.class_time || !body.class_place || !body.content) {
+      toast("课程、教师、上课时间、上课地点和评价内容都要填", true); return;
+    }
+    try {
+      const r = await api("/api/my/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body) });
+      toast(r.matched ? `提交成功，工号已自动匹配 ${r.teacher_id}` : "提交成功，感谢反馈");
+      await renderSubmit(v);
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+/* ================================================================ 系统管理员：账号 / 名册 */
+async function renderUsers(v) {
+  const d = await api("/api/users");
+  const rows = d.rows || [];
+  const roles = d.roles || {};
+  v.innerHTML = `
+  <div class="roster-cards">
+    <div class="roster-card"><h4>账号总数</h4><div class="n">${rows.length}</div>
+      <div class="d">系统管理员 ${rows.filter(r => r.role === "admin").length} · 操作员 ${rows.filter(r => r.role === "operator").length} · 信息员 ${rows.filter(r => r.role === "informant").length}</div></div>
+    <div class="roster-card"><h4>批量导入</h4><div class="d" style="margin-top:8px">按模板填账号、姓名、角色，一次导入全校账号；新账号初始密码与账号相同。</div>
+      <div class="row mt12"><a class="btn sm" href="/api/users/template.xlsx">下载模板</a>
+        <button class="btn sm primary" id="u-import">导入账号</button></div></div>
+    <div class="roster-card"><h4>安全提示</h4><div class="d" style="margin-top:8px">首次登录强制改密；忘记密码可在此重置为账号（管理员重置为 admin123）。</div></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>新增 / 修改账号</h3><div class="desc">账号重复即为修改，不填密码时新账号默认用账号作初始密码</div></div>
+    <div class="card-pad">
+      <div class="grid g4">
+        <div class="field"><label>账号（学号/工号）*</label><input class="input" id="u-username"></div>
+        <div class="field"><label>姓名 *</label><input class="input" id="u-name"></div>
+        <div class="field"><label>角色 *</label><select class="input" id="u-role">${Object.entries(roles).map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join("")}</select></div>
+        <div class="field"><label>所属学院</label><input class="input" id="u-college"></div>
+      </div>
+      <div class="grid g4 mt12">
+        <div class="field"><label>手机号</label><input class="input" id="u-phone"></div>
+        <div class="field"><label>状态</label><select class="input" id="u-status"><option>启用</option><option>停用</option></select></div>
+        <div class="field"><label>初始密码（可空）</label><input class="input" id="u-password" placeholder="留空则用账号作初始密码"></div>
+        <div class="field" style="display:flex;align-items:flex-end"><button class="btn primary" id="u-save">保存账号</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>账号列表</h3><div class="desc">共 ${rows.length} 个账号</div></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>账号</th><th>姓名</th><th>角色</th><th>学院</th><th class="center">状态</th><th>最近登录</th><th class="center">操作</th></tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td class="cell-strong">${esc(r.username)}</td><td>${esc(r.name)}</td>
+        <td><span class="badge role-${esc(r.role)}">${esc(r.role_name)}</span></td>
+        <td class="small">${esc(r.college || "—")}</td>
+        <td class="center">${r.status === "启用" ? '<span class="badge ok">启用</span>' : '<span class="badge bad">停用</span>'}</td>
+        <td class="small muted">${esc(r.last_login || "—")}</td>
+        <td class="center"><button class="btn sm" data-reset="${r.id}">重置密码</button>
+          <button class="btn sm danger" data-udel="${r.id}">删除</button></td></tr>`).join("")}</tbody>
+    </table></div>
+  </div>
+  <input type="file" id="u-file" accept=".xlsx,.xls" hidden>`;
+
+  $("#u-save").addEventListener("click", async () => {
+    const body = { username: $("#u-username").value.trim(), name: $("#u-name").value.trim(),
+      role: $("#u-role").value, college: $("#u-college").value.trim(),
+      phone: $("#u-phone").value.trim(), status: $("#u-status").value,
+      password: $("#u-password").value.trim() };
+    try {
+      const r = await api("/api/users", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body) });
+      toast(r.initial_password ? `已创建，初始密码 ${r.initial_password}` : "已保存");
+      await renderUsers(v);
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#u-import").addEventListener("click", () => $("#u-file").click());
+  $("#u-file").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append("file", f);
+    try {
+      const r = await api("/api/users/import", { method: "POST", body: fd });
+      toast(`导入完成：新增 ${r.created}，更新 ${r.updated}${r.error_count ? `，跳过 ${r.error_count}` : ""}`);
+      await renderUsers(v);
+    } catch (err) { toast(err.message, true); }
+  });
+  $$("[data-reset]", v).forEach(b => b.addEventListener("click", async () => {
+    try {
+      const r = await api(`/api/users/${b.dataset.reset}/reset`, { method: "POST" });
+      toast(`已重置，密码 ${r.password}`);
+    } catch (e) { toast(e.message, true); }
+  }));
+  $$("[data-udel]", v).forEach(b => b.addEventListener("click", async () => {
+    if (!confirm("删除该账号？")) return;
+    try { await api(`/api/users/${b.dataset.udel}`, { method: "DELETE" }); toast("已删除"); await renderUsers(v); }
+    catch (e) { toast(e.message, true); }
+  }));
+}
+
+/* ------------------------------------------------ 名册管理：单条增删改 */
+const ROSTER_HINT = {
+  teachers: "工号唯一，用于教师归属校验；导入与手工新增可并存",
+  informants: "学号唯一，默认账号=学号；可在此改学院、班级、状态",
+  teaching: "教师—课程—班级—学期，用于课程归属分析（可选）",
+  classes: "用于按实核算班级数（可选），信息员可留空",
+  pending: "学生在页面提交后先进入待归集，归集后生成批次",
+};
+const ROSTER_FORMS = {
+  teachers: {
+    url: "/api/teachers", key: "tid", title: "教师", tip: "工号保存后不可修改；如需换号请删除后新增。",
+    fields: [["tid", "工号", { ro: true, req: true }], ["name", "姓名", { req: true }],
+      ["college", "学院", {}], ["title", "职称", {}],
+      ["status", "状态", { type: "select", opts: ["在岗", "调离", "退休", "外聘"] }],
+      ["note", "备注", { wide: true }]],
+  },
+  informants: {
+    url: "/api/informants", key: "sid", title: "学生信息员", tip: "学号保存后不可修改；删除名册不会自动删除其登录账号（账号管理里单独处理）。",
+    fields: [["sid", "学号", { ro: true, req: true }], ["name", "姓名", { req: true }],
+      ["college", "学院", {}], ["class_name", "班级", {}],
+      ["status", "状态", { type: "select", opts: ["在册", "休学", "退出", "毕业"] }],
+      ["phone", "手机", {}], ["note", "备注", { wide: true }]],
+  },
+  teaching: {
+    url: "/api/teaching", key: "id", title: "任课关系", tip: "同一工号＋课程＋班级＋学期只能有一条。",
+    fields: [["tid", "工号", { req: true }], ["teacher", "教师", { req: true }],
+      ["course", "课程", { req: true, wide: true }], ["class_name", "班级", { req: true }],
+      ["term", "学期", { ph: "如 2026-2027-1" }]],
+  },
+  classes: {
+    url: "/api/classes", key: "id", title: "班级台账", tip: "同学院同班级只能有一条。",
+    fields: [["college", "学院", { req: true }], ["class_name", "班级名称", { req: true }],
+      ["head_teacher", "班主任", {}], ["informant_sid", "信息员学号", {}],
+      ["informant_name", "信息员姓名", {}], ["students", "人数", { type: "number" }],
+      ["note", "备注", { wide: true }]],
+  },
+};
+
+function openRosterForm(tabKey, row, onDone) {
+  const f = ROSTER_FORMS[tabKey];
+  if (!f) return;
+  const isNew = !row;
+  const v0 = (k) => (row && row[k] != null ? String(row[k]) : "");
+  const html = f.fields.map(([k, l, o = {}]) => {
+    const dis = (o.ro && !isNew) ? "disabled" : "";
+    if (o.type === "select") {
+      return `<div class="field ${o.wide ? "wide" : ""}"><label>${l}</label>
+        <select class="input" data-k="${k}" ${dis}>${(o.opts || []).map(x =>
+        `<option ${x === v0(k) ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>`;
+    }
+    return `<div class="field ${o.wide ? "wide" : ""}"><label>${l}${o.req ? " *" : ""}</label>
+      <input class="input" data-k="${k}" type="${o.type || "text"}" value="${esc(v0(k))}" ${dis}
+        placeholder="${o.ph || ""}"></div>`;
+  }).join("");
+  openDrawer(`${isNew ? "新增" : "编辑"}${f.title}`, `
+    <div class="small muted" style="margin-bottom:12px">${f.tip || ""}</div>
+    <div class="g2" style="gap:12px">${html}</div>
+    <div class="row" style="gap:8px;margin-top:18px">
+      <button class="btn primary" id="rf-save">保存</button>
+      <button class="btn ghost" id="rf-cancel">取消</button>
+      ${isNew ? "" : `<button class="btn danger" id="rf-del" style="margin-left:auto">删除</button>`}
+    </div>`);
+
+  const collect = () => {
+    const out = {};
+    $$("[data-k]", $("#drawer-body")).forEach(el => { out[el.dataset.k] = el.value.trim(); });
+    return out;
+  };
+  $("#rf-cancel").addEventListener("click", closeDrawer);
+  $("#rf-save").addEventListener("click", async () => {
+    const body = collect();
+    const missing = f.fields.filter(([k, l, o = {}]) => o.req && !body[k]).map(([, l]) => l);
+    if (missing.length) return toast(`请填写：${missing.join("、")}`, true);
+    if (body.students != null && body.students !== "") body.students = Number(body.students) || 0;
+    try {
+      if (isNew) await api(f.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      else await api(`${f.url}/${encodeURIComponent(row[f.key])}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      toast(isNew ? "已新增" : "已保存");
+      closeDrawer();
+      await onDone();
+    } catch (e) { toast(e.message, true); }
+  });
+  const del = $("#rf-del");
+  if (del) del.addEventListener("click", async () => {
+    if (!confirm(`确认删除「${row[f.key]}」这条${f.title}记录？此操作不可撤销。`)) return;
+    try {
+      await api(`${f.url}/${encodeURIComponent(row[f.key])}`, { method: "DELETE" });
+      toast("已删除"); closeDrawer(); await onDone();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function renderRoster(v) {
+  const [ov, data] = await Promise.all([
+    api("/api/roster/overview"), api("/api/teachers"),
+  ]);
+  const tabs = [["teachers", "教师名册"], ["informants", "学生信息员"], ["teaching", "任课关系"], ["classes", "班级台账"], ["pending", "待归集提交"]];
+  const tab = S.roster.tab || "teachers";
+  v.innerHTML = `
+  <div class="roster-cards">
+    <div class="roster-card"><h4>教师名册</h4><div class="n">${ov.teachers}</div><div class="d">工号、姓名、学院、职称</div></div>
+    <div class="roster-card"><h4>学生信息员名册</h4><div class="n">${ov.informants}</div>
+      <div class="d">${ov.informants_without_account ? `其中 ${ov.informants_without_account} 人还没有账号` : "已全部生成账号"}</div></div>
+    <div class="roster-card"><h4>任课关系（可选）</h4><div class="n">${ov.teaching}</div><div class="d">教师—课程—班级对应</div></div>
+    <div class="roster-card"><h4>班级台账（可选）</h4><div class="n">${ov.classes}</div>
+      <div class="d">${ov.pending_feedback ? `另有 ${ov.pending_feedback} 条页面提交待归集` : "页面提交已全部归集"}</div></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>导入与生成</h3><div class="desc">基础名册必选，任课关系与班级台账可按需补充</div></div>
+    <div class="card-pad">
+      <ol class="steps">
+        <li>先导入<b>教师名册</b>与<b>学生信息员名册</b>（必选）：用于归属校验、生成账号与班级通报。</li>
+        <li>再到「账号管理」按名册批量生成账号（可用名册导出为账号模板，或直接填账号表）。</li>
+        <li>任课关系、班级台账（可选）用于课程归属分析与按实核算班级数，可后续补。</li>
+      </ol>
+      <div class="row mt12" style="flex-wrap:wrap;gap:10px">
+        <a class="btn sm" href="/api/teachers/template.xlsx">教师模板</a><button class="btn sm" data-imp="teachers">导入教师</button>
+        <a class="btn sm" href="/api/informants/template.xlsx">信息员模板</a><button class="btn sm" data-imp="informants">导入信息员</button>
+        <a class="btn sm" href="/api/teaching/template.xlsx">任课关系模板</a><button class="btn sm" data-imp="teaching">导入任课关系</button>
+        <a class="btn sm" href="/api/classes/template.xlsx">班级台账模板</a><button class="btn sm" data-imp="classes">导入班级台账</button>
+        <button class="btn sm primary" id="gen-accounts">按信息员名册生成账号</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>名册明细</h3>
+      <div class="row" style="gap:6px">${tabs.map(([k, n]) => `<button class="btn sm ${k === tab ? "primary" : ""}" data-tab="${k}">${n}</button>`).join("")}</div></div>
+    <div class="table-wrap" id="roster-table">加载中…</div>
+  </div>
+  <input type="file" id="r-file" accept=".xlsx,.xls" hidden>`;
+
+  const loadTab = async (t) => {
+    S.roster.tab = t;
+    const box = $("#roster-table");
+    const bar = `<div class="card-pad row between" style="border-bottom:1px solid var(--line-soft)">
+        <div class="small muted">${ROSTER_HINT[t] || ""}</div>
+        <button class="btn sm primary" data-new="${t}">+ 新增一条</button></div>`;
+    try {
+      if (t === "teachers") {
+        const d = await api("/api/teachers");
+        box.innerHTML = bar + `<table class="data"><thead><tr><th>工号</th><th>姓名</th><th>学院</th><th>职称</th><th class="center">状态</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
+          ${d.rows.length ? d.rows.map(r => `<tr><td class="cell-strong">${esc(r.tid)}</td><td>${esc(r.name)}</td><td class="small">${esc(r.college)}</td><td class="small">${esc(r.title || "—")}</td><td class="center small">${esc(r.status)}</td><td class="center nowrap"><button class="btn sm" data-edit="teachers" data-key="${esc(r.tid)}">编辑</button> <button class="btn sm danger" data-del="teachers" data-key="${esc(r.tid)}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有教师名册</td></tr>`}
+        </tbody></table>`;
+      } else if (t === "informants") {
+        const d = await api("/api/informants");
+        box.innerHTML = bar + `<table class="data"><thead><tr><th>学号</th><th>姓名</th><th>学院</th><th>班级</th><th class="center">状态</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
+          ${d.rows.length ? d.rows.map(r => `<tr><td class="cell-strong">${esc(r.sid)}</td><td>${esc(r.name)}</td><td class="small">${esc(r.college)}</td><td class="small">${esc(r.class_name || "—")}</td><td class="center small">${esc(r.status)}</td><td class="center nowrap"><button class="btn sm" data-edit="informants" data-key="${esc(r.sid)}">编辑</button> <button class="btn sm danger" data-del="informants" data-key="${esc(r.sid)}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有信息员名册</td></tr>`}
+        </tbody></table>`;
+      } else if (t === "teaching") {
+        const d = await api("/api/teaching");
+        box.innerHTML = bar + `<table class="data"><thead><tr><th>工号</th><th>教师</th><th>课程</th><th>班级</th><th>学期</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
+          ${d.rows.length ? d.rows.map(r => `<tr><td>${esc(r.tid)}</td><td>${esc(r.teacher)}</td><td class="cell-strong">${esc(r.course)}</td><td class="small">${esc(r.class_name)}</td><td class="small muted">${esc(r.term || "—")}</td><td class="center nowrap"><button class="btn sm" data-edit="teaching" data-key="${r.id}">编辑</button> <button class="btn sm danger" data-del="teaching" data-key="${r.id}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有任课关系</td></tr>`}
+        </tbody></table>`;
+      } else if (t === "classes") {
+        const d = await api("/api/classes");
+        box.innerHTML = bar + `<table class="data"><thead><tr><th>学院</th><th>班级</th><th>班主任</th><th>信息员</th><th class="num">人数</th><th class="center" style="width:120px">操作</th></tr></thead><tbody>
+          ${d.rows.length ? d.rows.map(r => `<tr><td class="small">${esc(r.college)}</td><td class="cell-strong">${esc(r.class_name)}</td><td>${esc(r.head_teacher || "—")}</td><td class="small">${esc(r.informant_name || r.informant_sid || "—")}</td><td class="num">${r.students || "—"}</td><td class="center nowrap"><button class="btn sm" data-edit="classes" data-key="${r.id}">编辑</button> <button class="btn sm danger" data-del="classes" data-key="${r.id}">删除</button></td></tr>`).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">还没有班级台账</td></tr>`}
+        </tbody></table>`;
+      } else {
+        const d = await api("/api/feedback/pending");
+        box.innerHTML = `
+          <div class="card-pad row between" style="border-bottom:1px solid var(--line-soft)">
+            <div class="small muted">共 ${d.count} 条待归集；归集后自动生成一个批次并完成判定。</div>
+            <button class="btn sm primary" id="do-collect" ${d.count ? "" : "disabled"}>立即归集</button></div>
+          <table class="data"><thead><tr><th>学号</th><th>姓名</th><th>课程</th><th>教师</th><th>上课地点</th><th>提交时间</th><th class="center">状态</th></tr></thead><tbody>
+          ${d.rows.length ? d.rows.map(r => `<tr><td>${esc(r.sid)}</td><td>${esc(r.sname)}</td><td class="cell-strong">${esc(r.course)}</td><td>${esc(r.teacher)}</td><td class="small muted">${esc(r.class_place || "—")}</td><td class="small muted">${esc(r.submit_time)}</td><td class="center"><span class="badge info">待归集</span></td></tr>`).join("") : `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">没有待归集的页面提交</td></tr>`}
+          </tbody></table>`;
+        const btn = $("#do-collect");
+        if (btn) btn.addEventListener("click", async () => {
+          try {
+            const r = await api("/api/feedback/collect", { method: "POST" });
+            toast(`已归集 ${r.ok} 条，生成批次 ${r.batch_id}`);
+            await refreshScopeOpts();
+            await loadTab("pending");
+          } catch (e) { toast(e.message, true); }
+        });
+      }
+    } catch (e) { box.innerHTML = `<div class="card-pad muted">加载失败：${esc(e.message)}</div>`; }
+  };
+
+  const listUrl = { teachers: "/api/teachers", informants: "/api/informants", teaching: "/api/teaching", classes: "/api/classes" };
+  const findRow = async (tabKey, key) => {
+    const d = await api(listUrl[tabKey]);
+    const kk = ROSTER_FORMS[tabKey].key;
+    return (d.rows || []).find(r => String(r[kk]) === String(key)) || null;
+  };
+  if (!v.dataset.rosterBound) {
+    v.dataset.rosterBound = "1";
+    v.addEventListener("click", async (e) => {
+      const ed = e.target.closest("[data-edit]");
+      if (ed) {
+        try {
+          const row = await findRow(ed.dataset.edit, ed.dataset.key);
+          if (row) openRosterForm(ed.dataset.edit, row, () => renderRoster(v));
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+      const dl = e.target.closest("[data-del]");
+      if (dl) {
+        const f = ROSTER_FORMS[dl.dataset.del];
+        if (!confirm(`确认删除「${dl.dataset.key}」这条${f.title}记录？此操作不可撤销。`)) return;
+        try {
+          await api(`${f.url}/${encodeURIComponent(dl.dataset.key)}`, { method: "DELETE" });
+          toast("已删除");
+          await renderRoster(v);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+      const nw = e.target.closest("[data-new]");
+      if (nw) openRosterForm(nw.dataset.new, null, () => renderRoster(v));
+    });
+  }
+
+  $$("[data-tab]", v).forEach(b => b.addEventListener("click", async () => {
+    $$("[data-tab]", v).forEach(x => x.classList.remove("primary"));
+    b.classList.add("primary");
+    await loadTab(b.dataset.tab);
+  }));
+  $$("[data-imp]", v).forEach(b => b.addEventListener("click", () => {
+    S.roster.importTarget = b.dataset.imp;
+    $("#r-file").click();
+  }));
+  $("#r-file").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const target = S.roster.importTarget;
+    const fd = new FormData(); fd.append("file", f);
+    try {
+      const r = await api(`/api/${target}/import`, { method: "POST", body: fd });
+      toast(`导入完成：${r.ok} 条${r.error_count ? `，跳过 ${r.error_count}` : ""}`);
+      await renderRoster(v);
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#gen-accounts").addEventListener("click", async () => {
+    try {
+      const d = await api("/api/informants");
+      const users = await api("/api/users");
+      const have = new Set(users.rows.map(u => u.username));
+      const todo = d.rows.filter(r => !have.has(r.sid));
+      if (!todo.length) return toast("名册中的信息员都已生成账号");
+      if (!confirm(`将为 ${todo.length} 名信息员生成账号（账号=学号，初始密码=学号）？`)) return;
+      let ok = 0;
+      for (const r of todo) {
+        await api("/api/users", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: r.sid, name: r.name, role: "informant", college: r.college }) });
+        ok += 1;
+      }
+      toast(`已生成 ${ok} 个信息员账号`);
+      await renderRoster(v);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  await loadTab(tab);
+}
+
+boot().catch(e => { $("#view").innerHTML = `<div class="card card-pad"><b>启动失败：</b>${esc(e.message)}</div>`; });
