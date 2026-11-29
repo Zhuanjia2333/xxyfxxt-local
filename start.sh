@@ -20,5 +20,6 @@ pip install --upgrade pip -q
 pip install -r requirements.txt -q
 
 echo "[3/3] 启动： http://127.0.0.1:8765"
+export PORT=8765
 ( sleep 1; (command -v open >/dev/null && open http://127.0.0.1:8765) || (command -v xdg-open >/dev/null && xdg-open http://127.0.0.1:8765) || true ) &
 python app.py

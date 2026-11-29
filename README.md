@@ -302,7 +302,7 @@ git push -u origin main
 | --- | --- |
 | 维护者 | Zhuanjia2333 |
 | 邮箱 | zhuanjia2333@163.com |
-| 问题反馈 | 提 [Issue](https://github.com/Zhuanjia2333/xxyfxxt-local/issues)，或发邮件 |
+| 问题反馈 | 提 [Issue](https://github.com/Zhuanjia2333/xxyfxxt-server/issues)，或发邮件 |
 | 商用/定制 | 邮件联系，注明单位与用途 |
 
 ## 许可

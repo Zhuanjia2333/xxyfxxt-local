@@ -258,3 +258,37 @@ table.data tfoot td{padding:10px 12px;font-weight:600;background:#f7f9fc;border-
 .check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2);cursor:pointer}
 .check input{width:15px;height:15px;margin:0}
 .field.wide{grid-column:1 / -1}
+
+/* ---------- 账号与权限 ---------- */
+.user-chip{display:flex;align-items:center;gap:8px;flex:0 0 auto;margin-left:4px;padding-left:10px;border-left:1px solid var(--line)}
+.user-chip .avatar{width:28px;height:28px;border-radius:50%;background:#1F4E79;color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center}
+.user-chip .uinfo{display:flex;flex-direction:column;line-height:1.2}
+.user-chip .uinfo b{font-size:12.5px;color:var(--navy);font-weight:600}
+.user-chip .uinfo small{font-size:10.5px;color:var(--ink-3)}
+.btn.ghost{background:#fff;border:1px solid var(--line);color:var(--ink-2)}
+.btn.ghost:hover{border-color:#bcd3e8;color:var(--navy)}
+[data-roles]{}
+.role-hidden{display:none!important}
+.modal-mask{position:fixed;inset:0;background:rgba(17,34,51,.42);display:flex;align-items:center;justify-content:center;z-index:60;padding:20px}
+.modal-mask[hidden]{display:none!important}
+.modal{background:#fff;border-radius:14px;width:100%;max-width:420px;box-shadow:0 20px 50px rgba(16,42,66,.28);overflow:hidden}
+.modal-h{padding:16px 20px;border-bottom:1px solid var(--line-soft)}
+.modal-h h3{margin:0;font-size:15px;color:var(--navy)}
+.modal-b{padding:18px 20px}
+.modal-b .field{margin-top:12px}
+.modal-b .field label{display:block;font-size:12px;color:#55677a;margin-bottom:5px}
+.modal-b .input{width:100%;height:38px;border:1px solid var(--line);border-radius:9px;padding:0 10px;font-size:13.5px;font-family:inherit}
+.modal-f{padding:14px 20px;border-top:1px solid var(--line-soft);display:flex;justify-content:flex-end;gap:10px}
+.msg-line{font-size:12px;color:#c0392b;min-height:16px;margin-top:8px}
+.badge.role-admin{background:#e8f0f8;color:#1F4E79}
+.badge.role-operator{background:#eef4e9;color:#4c7a34}
+.badge.role-informant{background:#f6f1e8;color:#8a6a2f}
+.roster-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.roster-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:var(--shadow)}
+.roster-card h4{margin:0 0 6px;font-size:13.5px;color:var(--navy)}
+.roster-card .n{font-size:26px;font-weight:600;color:var(--ink)}
+.roster-card .d{font-size:12px;color:var(--ink-3);margin-top:4px;line-height:1.7}
+.steps{counter-reset:s;padding-left:0;list-style:none;margin:0}
+.steps li{position:relative;padding:0 0 14px 30px;font-size:12.5px;color:var(--ink-2);line-height:1.8}
+.steps li:before{counter-increment:s;content:counter(s);position:absolute;left:0;top:1px;width:20px;height:20px;border-radius:50%;
+  background:#e8f0f8;color:#1F4E79;font-size:11px;display:flex;align-items:center;justify-content:center}

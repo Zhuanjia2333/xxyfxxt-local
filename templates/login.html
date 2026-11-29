@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · {{ system_name }}</title>
+<link rel="icon" href="/static/img/logo.png">
+<style>
+:root{--navy:#1F4E79;--navy-2:#2a6296;--ink:#1f2a36;--ink-3:#7b8a99;--line:#e3e9ef;--bg:#eef3f8}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:var(--ink);
+  background:linear-gradient(135deg,#1b4468 0%,#245b8a 45%,#eef3f8 45.1%,#f6f9fc 100%);display:flex;align-items:center;justify-content:center;padding:24px}
+.card{width:100%;max-width:900px;background:#fff;border-radius:18px;box-shadow:0 24px 60px rgba(16,42,66,.22);display:flex;overflow:hidden}
+.left{flex:1.05;background:linear-gradient(160deg,#1b4468,#2a6296);color:#fff;padding:44px 40px;display:flex;flex-direction:column;justify-content:space-between}
+.left .logo{width:64px;height:64px;border-radius:14px;background:#fff;padding:4px}
+.left h1{font-size:22px;line-height:1.5;margin:22px 0 8px;font-weight:600}
+.left p{font-size:13px;line-height:1.9;color:#cfe0f0;margin:0}
+.left ul{padding-left:18px;margin:18px 0 0;font-size:12.5px;color:#dbe8f5;line-height:2}
+.right{flex:1;padding:44px 40px}
+.right h2{margin:0 0 6px;font-size:19px;color:var(--navy)}
+.right .sub{font-size:12.5px;color:var(--ink-3);margin-bottom:26px}
+label{display:block;font-size:12.5px;color:#55677a;margin:16px 0 6px}
+input{width:100%;height:42px;border:1px solid var(--line);border-radius:10px;padding:0 12px;font-size:14px;font-family:inherit;outline:none}
+input:focus{border-color:var(--navy-2);box-shadow:0 0 0 3px rgba(42,98,150,.12)}
+button{width:100%;height:44px;margin-top:22px;border:0;border-radius:10px;background:var(--navy);color:#fff;font-size:15px;
+  font-family:inherit;cursor:pointer;transition:.18s}
+button:hover{background:var(--navy-2)}
+button:disabled{opacity:.6;cursor:default}
+.msg{margin-top:14px;font-size:12.5px;min-height:18px;color:#c0392b}
+.tip{margin-top:18px;font-size:11.5px;color:var(--ink-3);line-height:1.8}
+.foot{margin-top:26px;font-size:11px;color:#9aa8b6;text-align:center}
+@media (max-width:760px){.card{flex-direction:column}.left{padding:28px}.left ul{display:none}.right{padding:28px}}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="left">
+    <div>
+      <img class="logo" src="/static/img/logo.png" alt="">
+      <h1>{{ system_name }}</h1>
+      <p>{{ org }}　教学质量反馈管理</p>
+      <ul>
+        <li>系统管理员：账号与名册、反馈数据、规则全部可管</li>
+        <li>操作员：查看分析、导入数据、导出报表与考核</li>
+        <li>学生信息员：本人履职情况、学院与班级通报、继续评教</li>
+      </ul>
+    </div>
+    <div style="font-size:11px;color:#9fc0dd">数据仅存放在本单位服务器，不对外上传</div>
+  </div>
+  <div class="right">
+    <h2>登录</h2>
+    <div class="sub">账号为学号或工号，首次登录后须修改密码</div>
+    <form id="f" autocomplete="off">
+      <label>账号</label>
+      <input id="u" placeholder="学号 / 工号 / 管理员账号" autofocus>
+      <label>密码</label>
+      <input id="p" type="password" placeholder="初始密码与账号相同">
+      <button id="btn" type="submit">登 录</button>
+      <div class="msg" id="msg"></div>
+    </form>
+    <div class="tip">忘记密码请联系系统管理员重置；连续输错 5 次将锁定 10 分钟。</div>
+    <div class="foot">© {{ org }}</div>
+  </div>
+</div>
+<script>
+const f = document.getElementById("f");
+f.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("btn"), msg = document.getElementById("msg");
+  const username = document.getElementById("u").value.trim();
+  const password = document.getElementById("p").value;
+  if (!username || !password) { msg.textContent = "请输入账号和密码"; return; }
+  btn.disabled = true; btn.textContent = "登录中…"; msg.textContent = "";
+  try {
+    const r = await fetch("/api/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "登录失败");
+    location.href = "/";
+  } catch (err) {
+    msg.textContent = err.message;
+    btn.disabled = false; btn.textContent = "登 录";
+  }
+});
+</script>
+</body>
+</html>

@@ -44,6 +44,33 @@ def init_db():
         CREATE TABLE IF NOT EXISTS chats(
             id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER,
             role TEXT, content TEXT, sources_json TEXT, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS users(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE, name TEXT, role TEXT DEFAULT 'operator',
+            college TEXT DEFAULT '', phone TEXT DEFAULT '', status TEXT DEFAULT '启用',
+            pass_hash TEXT, must_change INTEGER DEFAULT 1,
+            created_at TEXT, last_login TEXT);
+        CREATE TABLE IF NOT EXISTS teachers(
+            tid TEXT PRIMARY KEY, name TEXT, college TEXT, title TEXT,
+            status TEXT DEFAULT '在岗', note TEXT DEFAULT '', updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS informants(
+            sid TEXT PRIMARY KEY, name TEXT, college TEXT, class_name TEXT,
+            status TEXT DEFAULT '在册', phone TEXT DEFAULT '', note TEXT DEFAULT '', updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS teaching(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tid TEXT, teacher TEXT, course TEXT, class_name TEXT, term TEXT,
+            updated_at TEXT, UNIQUE(tid, course, class_name, term));
+        CREATE TABLE IF NOT EXISTS classes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            college TEXT, class_name TEXT, head_teacher TEXT, informant_sid TEXT,
+            informant_name TEXT, students INTEGER DEFAULT 0, note TEXT DEFAULT '',
+            updated_at TEXT, UNIQUE(college, class_name));
+        CREATE TABLE IF NOT EXISTS feedback(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sid TEXT, sname TEXT, college TEXT, class_name TEXT,
+            teacher TEXT, teacher_id TEXT, course TEXT, class_time TEXT,
+            content TEXT, submit_time TEXT, status TEXT DEFAULT '待归集',
+            batch_id INTEGER, created_at TEXT);
         """)
 
 
@@ -139,5 +166,233 @@ def list_chats(bid, limit=50):
     out = [{"role": r["role"], "content": r["content"],
             "sources": json.loads(r["sources_json"] or "[]"), "at": r["created_at"]} for r in rows]
     return list(reversed(out))
+
+
+# ------------------------------------------------------------------ 账号与名册
+def list_users():
+    with conn() as c:
+        rows = c.execute("SELECT id,username,name,role,college,phone,status,must_change,"
+                         "created_at,last_login FROM users ORDER BY role,username").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_user(username):
+    with conn() as c:
+        r = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    return dict(r) if r else None
+
+
+def get_user_by_id(uid):
+    with conn() as c:
+        r = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    return dict(r) if r else None
+
+
+def count_users():
+    with conn() as c:
+        return int(c.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"])
+
+
+def upsert_user(username, name, role, college="", phone="", status="启用",
+                pass_hash=None, must_change=1):
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    with conn() as c:
+        old = c.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+        if old:
+            c.execute("UPDATE users SET name=?,role=?,college=?,phone=?,status=? WHERE username=?",
+                      (name, role, college, phone, status, username))
+            if pass_hash:
+                c.execute("UPDATE users SET pass_hash=?, must_change=? WHERE username=?",
+                          (pass_hash, int(must_change), username))
+            return old["id"]
+        cur = c.execute("INSERT INTO users(username,name,role,college,phone,status,pass_hash,must_change,created_at)"
+                        " VALUES(?,?,?,?,?,?,?,?,?)",
+                        (username, name, role, college, phone, status, pass_hash, int(must_change), now))
+        return cur.lastrowid
+
+
+def set_user_password(uid, pass_hash, must_change=1):
+    with conn() as c:
+        c.execute("UPDATE users SET pass_hash=?, must_change=? WHERE id=?",
+                  (pass_hash, int(must_change), uid))
+
+
+def delete_user(uid):
+    with conn() as c:
+        c.execute("DELETE FROM users WHERE id=?", (uid,))
+
+
+def touch_login(uid):
+    with conn() as c:
+        c.execute("UPDATE users SET last_login=? WHERE id=?",
+                  (time.strftime("%Y-%m-%d %H:%M:%S"), uid))
+
+
+def list_teachers():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM teachers ORDER BY college,tid").fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_teacher(tid, name, college, title="", status="在岗", note=""):
+    with conn() as c:
+        c.execute("INSERT INTO teachers(tid,name,college,title,status,note,updated_at) VALUES(?,?,?,?,?,?,?)"
+                  " ON CONFLICT(tid) DO UPDATE SET name=excluded.name, college=excluded.college,"
+                  " title=excluded.title, status=excluded.status, note=excluded.note, updated_at=excluded.updated_at",
+                  (tid, name, college, title, status, note, time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def get_teacher(tid):
+    with conn() as c:
+        r = c.execute("SELECT * FROM teachers WHERE tid=?", (tid,)).fetchone()
+    return dict(r) if r else None
+
+
+def delete_teacher(tid):
+    with conn() as c:
+        return c.execute("DELETE FROM teachers WHERE tid=?", (tid,)).rowcount
+
+
+def list_informants():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM informants ORDER BY college,sid").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_informant(sid):
+    with conn() as c:
+        r = c.execute("SELECT * FROM informants WHERE sid=?", (sid,)).fetchone()
+    return dict(r) if r else None
+
+
+def upsert_informant(sid, name, college, class_name="", status="在册", phone="", note=""):
+    with conn() as c:
+        c.execute("INSERT INTO informants(sid,name,college,class_name,status,phone,note,updated_at)"
+                  " VALUES(?,?,?,?,?,?,?,?)"
+                  " ON CONFLICT(sid) DO UPDATE SET name=excluded.name, college=excluded.college,"
+                  " class_name=excluded.class_name, status=excluded.status, phone=excluded.phone,"
+                  " note=excluded.note, updated_at=excluded.updated_at",
+                  (sid, name, college, class_name, status, phone, note,
+                   time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def delete_informant(sid):
+    with conn() as c:
+        return c.execute("DELETE FROM informants WHERE sid=?", (sid,)).rowcount
+
+
+def list_teaching():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM teaching ORDER BY term,teacher,course").fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_teaching(tid, teacher, course, class_name, term=""):
+    with conn() as c:
+        c.execute("INSERT INTO teaching(tid,teacher,course,class_name,term,updated_at) VALUES(?,?,?,?,?,?)"
+                  " ON CONFLICT(tid,course,class_name,term) DO UPDATE SET teacher=excluded.teacher,"
+                  " updated_at=excluded.updated_at",
+                  (tid, teacher, course, class_name, term, time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def get_teaching(tid):
+    with conn() as c:
+        r = c.execute("SELECT * FROM teaching WHERE id=?", (int(tid),)).fetchone()
+    return dict(r) if r else None
+
+
+def update_teaching(row_id, tid, teacher, course, class_name, term=""):
+    """返回 True 表示更新成功；False 表示与已有记录重复（tid+课程+班级+学期唯一）。"""
+    import sqlite3 as _sq
+    try:
+        with conn() as c:
+            c.execute("UPDATE teaching SET tid=?, teacher=?, course=?, class_name=?, term=?, updated_at=?"
+                      " WHERE id=?",
+                      (tid, teacher, course, class_name, term,
+                       time.strftime("%Y-%m-%d %H:%M:%S"), int(row_id)))
+        return True
+    except _sq.IntegrityError:
+        return False
+
+
+def delete_teaching(row_id):
+    with conn() as c:
+        return c.execute("DELETE FROM teaching WHERE id=?", (int(row_id),)).rowcount
+
+
+def list_classes():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM classes ORDER BY college,class_name").fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_class(college, class_name, head_teacher="", informant_sid="", informant_name="",
+                 students=0, note=""):
+    with conn() as c:
+        c.execute("INSERT INTO classes(college,class_name,head_teacher,informant_sid,informant_name,"
+                  "students,note,updated_at) VALUES(?,?,?,?,?,?,?,?)"
+                  " ON CONFLICT(college,class_name) DO UPDATE SET head_teacher=excluded.head_teacher,"
+                  " informant_sid=excluded.informant_sid, informant_name=excluded.informant_name,"
+                  " students=excluded.students, note=excluded.note, updated_at=excluded.updated_at",
+                  (college, class_name, head_teacher, informant_sid, informant_name, int(students or 0),
+                   note, time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def get_class(row_id):
+    with conn() as c:
+        r = c.execute("SELECT * FROM classes WHERE id=?", (int(row_id),)).fetchone()
+    return dict(r) if r else None
+
+
+def update_class(row_id, college, class_name, head_teacher="", informant_sid="", informant_name="",
+                 students=0, note=""):
+    import sqlite3 as _sq
+    try:
+        with conn() as c:
+            c.execute("UPDATE classes SET college=?, class_name=?, head_teacher=?, informant_sid=?,"
+                      " informant_name=?, students=?, note=?, updated_at=? WHERE id=?",
+                      (college, class_name, head_teacher, informant_sid, informant_name,
+                       int(students or 0), note, time.strftime("%Y-%m-%d %H:%M:%S"), int(row_id)))
+        return True
+    except _sq.IntegrityError:
+        return False
+
+
+def delete_class(row_id):
+    with conn() as c:
+        return c.execute("DELETE FROM classes WHERE id=?", (int(row_id),)).rowcount
+
+
+# ------------------------------------------------------------------ 信息员页面提交
+def add_feedback(row: dict):
+    with conn() as c:
+        cur = c.execute("INSERT INTO feedback(sid,sname,college,class_name,teacher,teacher_id,course,"
+                        "class_time,content,submit_time,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (row.get("sid"), row.get("sname"), row.get("college"), row.get("class_name"),
+                         row.get("teacher"), row.get("teacher_id"), row.get("course"),
+                         row.get("class_time"), row.get("content"), row.get("submit_time"),
+                         "待归集", time.strftime("%Y-%m-%d %H:%M:%S")))
+        return cur.lastrowid
+
+
+def list_feedback(sid=None, status=None):
+    q, args = "SELECT * FROM feedback WHERE 1=1", []
+    if sid:
+        q += " AND sid=?"; args.append(sid)
+    if status:
+        q += " AND status=?"; args.append(status)
+    q += " ORDER BY id DESC"
+    with conn() as c:
+        rows = c.execute(q, args).fetchall()
+    return [dict(r) for r in rows]
+
+
+def mark_feedback(ids, batch_id):
+    if not ids:
+        return 0
+    with conn() as c:
+        q = "UPDATE feedback SET status='已归集', batch_id=? WHERE id IN (%s)" % ",".join("?" * len(ids))
+        cur = c.execute(q, [batch_id] + list(ids))
+        return cur.rowcount
 
 

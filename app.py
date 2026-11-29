@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Flask 应用：页面 + JSON 接口。单机运行，无登录，所有数据落本地 data/ 目录。"""
+"""Flask 应用（服务器版）：页面 + JSON 接口，带登录与三类角色。"""
 from __future__ import annotations
 
 import io
@@ -8,13 +8,17 @@ import math
 import os
 import re
 import time
+from datetime import datetime
 
 import pandas as pd
-from flask import Flask, jsonify, request, send_file, render_template
+from flask import (Flask, g, jsonify, redirect, render_template, request,
+                   send_file, session, url_for)
 
 import ai
+import auth
 import engine
 import exporter
+import imports
 import report
 import rules as rules_mod
 import store
@@ -23,7 +27,50 @@ import template as template_mod
 BASE = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or "xxyfxxt-server-" + str(
+    abs(hash(os.path.join(BASE, "data"))) % 10 ** 10)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = 60 * 60 * 12
 store.init_db()
+auth.bootstrap()
+
+PUBLIC_PREFIX = ("/static/", "/favicon", "/api/auth/login", "/api/health")
+ADMIN_ONLY = ("/api/users", "/api/teachers", "/api/informants", "/api/teaching", "/api/classes",
+              "/api/feedback", "/api/roster")
+MY_PREFIX = ("/api/my", "/api/auth")
+
+
+@app.before_request
+def _guard():
+    path = request.path
+    if path in ("/login",) or path.startswith(PUBLIC_PREFIX):
+        return None
+    auth.load_session_user()
+    if path == "/":
+        if not g.get("user"):
+            return redirect(url_for("login_page"))
+        return None
+    if not g.get("user"):
+        if auth.wants_json():
+            return jsonify({"error": "请先登录", "code": "unauthorized"}), 401
+        return redirect(url_for("login_page"))
+    role = g.user.get("role")
+    if path.startswith(MY_PREFIX):
+        return None
+    if path.startswith(ADMIN_ONLY) and role != "admin":
+        return jsonify({"error": "仅系统管理员可操作", "code": "forbidden"}), 403
+    if role == "informant":
+        if auth.wants_json():
+            return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
+        return redirect(url_for("index"))
+    return None
+
+
+@app.context_processor
+def _inject_user():
+    return {"current_user": g.get("user"), "ROLE_NAMES": auth.ROLES}
+
 
 
 # ------------------------------------------------------------------ 工具
@@ -187,6 +234,55 @@ def index():
     cfg = ai.load_config()
     return render_template("index.html", org=cfg["ui"].get("org_name", "教育督导中心"),
                            system_name=cfg["ui"].get("system_name", "教育督导中心信息员评教分析平台"))
+
+
+@app.get("/login")
+def login_page():
+    if session.get("uid"):
+        return redirect(url_for("index"))
+    cfg = ai.load_config()
+    return render_template("login.html", org=cfg["ui"].get("org_name", "教育督导中心"),
+                           system_name=cfg["ui"].get("system_name", "教育督导中心信息员评教分析平台"))
+
+
+# ------------------------------------------------------------------ 认证
+@app.post("/api/auth/login")
+def api_login():
+    d = request.get_json(force=True, silent=True) or {}
+    ok, msg, u = auth.login(d.get("username", ""), d.get("password", ""))
+    if not ok:
+        return jsonify({"error": msg}), 401
+    return jsonify({"ok": True, "user": auth.me_payload(u)})
+
+
+@app.post("/api/auth/logout")
+def api_logout():
+    auth.logout()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/auth/me")
+def api_me():
+    u = getattr(g, "user", None)
+    if not u:
+        return jsonify({"error": "请先登录", "code": "unauthorized"}), 401
+    return jsonify({"user": auth.me_payload(u)})
+
+
+@app.post("/api/auth/password")
+def api_password():
+    u = auth.current_user()
+    d = request.get_json(force=True) or {}
+    old, new = d.get("old") or "", d.get("new") or ""
+    if len(new) < 8:
+        return jsonify({"error": "新密码至少 8 位"}), 400
+    if new == old:
+        return jsonify({"error": "新密码不能与原密码相同"}), 400
+    if not auth.checkpw(u.get("pass_hash"), old):
+        return jsonify({"error": "原密码不正确"}), 400
+    store.set_user_password(u["id"], auth.hashpw(new), 0)
+    return jsonify({"ok": True})
+
 
 
 @app.get("/api/template.xlsx")
@@ -592,7 +688,534 @@ def test_settings():
         return jsonify({"ok": False, "message": f"{type(e).__name__}: {e}"})
 
 
+# ------------------------------------------------------------------ 账号管理（系统管理员）
+def _xlsx(data: bytes, name: str):
+    return send_file(io.BytesIO(data), as_attachment=True, download_name=name,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/users")
+def list_users():
+    rows = store.list_users()
+    for r in rows:
+        r["role_name"] = auth.ROLES.get(r["role"], r["role"])
+        r["must_change"] = bool(r.get("must_change"))
+    return jsonify({"rows": rows, "roles": auth.ROLES})
+
+
+@app.post("/api/users")
+def save_user():
+    d = request.get_json(force=True) or {}
+    username = (d.get("username") or "").strip()
+    name = (d.get("name") or "").strip()
+    role = d.get("role") or "operator"
+    if not username or not name:
+        return jsonify({"error": "账号与姓名必填"}), 400
+    if role not in auth.ROLES:
+        return jsonify({"error": "角色不正确"}), 400
+    old = store.get_user(username)
+    pw = d.get("password") or ("" if old else username)
+    uid = store.upsert_user(username, name, role, d.get("college", ""), d.get("phone", ""),
+                            d.get("status", "启用"), auth.hashpw(pw) if pw else None, 1)
+    return jsonify({"ok": True, "id": uid, "initial_password": pw if not old else ""})
+
+
+@app.post("/api/users/<int:uid>/reset")
+def reset_user(uid):
+    u = store.get_user_by_id(uid)
+    if not u:
+        return jsonify({"error": "账号不存在"}), 404
+    if u["role"] == "admin" and u["username"] == "admin":
+        pw = "admin123"
+    else:
+        pw = u["username"]
+    store.set_user_password(uid, auth.hashpw(pw), 1)
+    return jsonify({"ok": True, "password": pw})
+
+
+@app.delete("/api/users/<int:uid>")
+def remove_user(uid):
+    u = store.get_user_by_id(uid)
+    if not u:
+        return jsonify({"error": "账号不存在"}), 404
+    if u["username"] == "admin":
+        return jsonify({"error": "内置管理员不能删除"}), 400
+    if u["id"] == (g.user or {}).get("id"):
+        return jsonify({"error": "不能删除当前登录账号"}), 400
+    store.delete_user(uid)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/users/template.xlsx")
+def users_tpl():
+    return _xlsx(imports.users_template(), "账号导入模板.xlsx")
+
+
+@app.post("/api/users/import")
+def import_users():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "请选择文件"}), 400
+    try:
+        rows, errs = imports.parse_users(f.read())
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"解析失败：{e}"}), 400
+    created = updated = 0
+    for r in rows:
+        existed = store.get_user(r["username"])
+        store.upsert_user(r["username"], r["name"], r["role"], r["college"], r["phone"], r["status"],
+                          None if existed else auth.hashpw(r["username"]), 1)
+        created += 0 if existed else 1
+        updated += 1 if existed else 0
+    return jsonify({"ok": created + updated, "created": created, "updated": updated,
+                    "errors": errs[:50], "error_count": len(errs)})
+
+
+# ------------------------------------------------------------------ 名册管理（系统管理员）
+@app.get("/api/teachers")
+def list_teachers():
+    return jsonify({"rows": store.list_teachers()})
+
+
+@app.post("/api/teachers")
+def create_teacher():
+    d = request.get_json(silent=True) or {}
+    tid = str(d.get("tid") or "").strip()
+    name = str(d.get("name") or "").strip()
+    if not tid or not name:
+        return jsonify({"error": "工号与姓名必填"}), 400
+    if store.get_teacher(tid):
+        return jsonify({"error": f"工号 {tid} 已存在"}), 409
+    store.upsert_teacher(tid, name, d.get("college", ""), d.get("title", ""),
+                         d.get("status") or "在岗", d.get("note", ""))
+    return jsonify({"ok": True, "tid": tid})
+
+
+@app.put("/api/teachers/<tid>")
+def update_teacher(tid):
+    old = store.get_teacher(tid)
+    if not old:
+        return jsonify({"error": "未找到该教师"}), 404
+    d = request.get_json(silent=True) or {}
+    name = str(d.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "姓名必填"}), 400
+    store.upsert_teacher(tid, name, d.get("college", old.get("college") or ""),
+                         d.get("title", old.get("title") or ""),
+                         d.get("status") or old.get("status") or "在岗",
+                         d.get("note", old.get("note") or ""))
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/teachers/<tid>")
+def remove_teacher(tid):
+    n = store.delete_teacher(tid)
+    if not n:
+        return jsonify({"error": "未找到该教师"}), 404
+    return jsonify({"ok": True})
+
+
+@app.get("/api/teachers/template.xlsx")
+def teachers_tpl():
+    return _xlsx(imports.teachers_template(), "教师名册导入模板.xlsx")
+
+
+@app.post("/api/teachers/import")
+def import_teachers():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "请选择文件"}), 400
+    try:
+        rows, errs = imports.parse_teachers(f.read())
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"解析失败：{e}"}), 400
+    for r in rows:
+        store.upsert_teacher(r["tid"], r["name"], r["college"], r["title"], r["status"], r["note"])
+    return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs)})
+
+
+@app.get("/api/informants")
+def list_informants():
+    return jsonify({"rows": store.list_informants()})
+
+
+@app.post("/api/informants")
+def create_informant():
+    d = request.get_json(silent=True) or {}
+    sid = str(d.get("sid") or "").strip()
+    name = str(d.get("name") or "").strip()
+    if not sid or not name:
+        return jsonify({"error": "学号与姓名必填"}), 400
+    if store.get_informant(sid):
+        return jsonify({"error": f"学号 {sid} 已存在"}), 409
+    store.upsert_informant(sid, name, d.get("college", ""), d.get("class_name", ""),
+                           d.get("status") or "在册", d.get("phone", ""), d.get("note", ""))
+    return jsonify({"ok": True, "sid": sid})
+
+
+@app.put("/api/informants/<sid>")
+def update_informant(sid):
+    old = store.get_informant(sid)
+    if not old:
+        return jsonify({"error": "未找到该信息员"}), 404
+    d = request.get_json(silent=True) or {}
+    name = str(d.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "姓名必填"}), 400
+    store.upsert_informant(sid, name, d.get("college", old.get("college") or ""),
+                           d.get("class_name", old.get("class_name") or ""),
+                           d.get("status") or old.get("status") or "在册",
+                           d.get("phone", old.get("phone") or ""),
+                           d.get("note", old.get("note") or ""))
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/informants/<sid>")
+def remove_informant(sid):
+    n = store.delete_informant(sid)
+    if not n:
+        return jsonify({"error": "未找到该信息员"}), 404
+    return jsonify({"ok": True})
+
+
+@app.get("/api/informants/template.xlsx")
+def informants_tpl():
+    return _xlsx(imports.informants_template(), "学生信息员名册导入模板.xlsx")
+
+
+@app.post("/api/informants/import")
+def import_informants():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "请选择文件"}), 400
+    try:
+        rows, errs = imports.parse_informants(f.read())
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"解析失败：{e}"}), 400
+    for r in rows:
+        store.upsert_informant(r["sid"], r["name"], r["college"], r["class_name"], r["status"],
+                               r["phone"], r["note"])
+    return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs)})
+
+
+@app.get("/api/teaching")
+def list_teaching():
+    return jsonify({"rows": store.list_teaching()})
+
+
+@app.post("/api/teaching")
+def create_teaching():
+    d = request.get_json(silent=True) or {}
+    tid = str(d.get("tid") or "").strip()
+    teacher = str(d.get("teacher") or "").strip()
+    course = str(d.get("course") or "").strip()
+    class_name = str(d.get("class_name") or "").strip()
+    if not tid or not teacher or not course or not class_name:
+        return jsonify({"error": "工号、教师、课程、班级均为必填"}), 400
+    store.upsert_teaching(tid, teacher, course, class_name, d.get("term", ""))
+    return jsonify({"ok": True})
+
+
+@app.put("/api/teaching/<int:row_id>")
+def update_teaching(row_id):
+    if not store.get_teaching(row_id):
+        return jsonify({"error": "未找到该任课关系"}), 404
+    d = request.get_json(silent=True) or {}
+    tid = str(d.get("tid") or "").strip()
+    teacher = str(d.get("teacher") or "").strip()
+    course = str(d.get("course") or "").strip()
+    class_name = str(d.get("class_name") or "").strip()
+    if not tid or not teacher or not course or not class_name:
+        return jsonify({"error": "工号、教师、课程、班级均为必填"}), 400
+    if not store.update_teaching(row_id, tid, teacher, course, class_name, d.get("term", "")):
+        return jsonify({"error": "与该教师已有记录重复（工号＋课程＋班级＋学期唯一）"}), 409
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/teaching/<int:row_id>")
+def remove_teaching(row_id):
+    if not store.delete_teaching(row_id):
+        return jsonify({"error": "未找到该任课关系"}), 404
+    return jsonify({"ok": True})
+
+
+@app.get("/api/teaching/template.xlsx")
+def teaching_tpl():
+    return _xlsx(imports.teaching_template(), "任课关系导入模板.xlsx")
+
+
+@app.post("/api/teaching/import")
+def import_teaching():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "请选择文件"}), 400
+    try:
+        rows, errs = imports.parse_teaching(f.read())
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"解析失败：{e}"}), 400
+    for r in rows:
+        store.upsert_teaching(r["tid"], r["teacher"], r["course"], r["class_name"], r["term"])
+    return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs)})
+
+
+@app.get("/api/classes")
+def list_classes():
+    return jsonify({"rows": store.list_classes()})
+
+
+@app.post("/api/classes")
+def create_class():
+    d = request.get_json(silent=True) or {}
+    college = str(d.get("college") or "").strip()
+    class_name = str(d.get("class_name") or "").strip()
+    if not college or not class_name:
+        return jsonify({"error": "学院与班级必填"}), 400
+    store.upsert_class(college, class_name, d.get("head_teacher", ""), d.get("informant_sid", ""),
+                       d.get("informant_name", ""), d.get("students") or 0, d.get("note", ""))
+    return jsonify({"ok": True})
+
+
+@app.put("/api/classes/<int:row_id>")
+def update_class(row_id):
+    if not store.get_class(row_id):
+        return jsonify({"error": "未找到该班级台账"}), 404
+    d = request.get_json(silent=True) or {}
+    college = str(d.get("college") or "").strip()
+    class_name = str(d.get("class_name") or "").strip()
+    if not college or not class_name:
+        return jsonify({"error": "学院与班级必填"}), 400
+    if not store.update_class(row_id, college, class_name, d.get("head_teacher", ""),
+                              d.get("informant_sid", ""), d.get("informant_name", ""),
+                              d.get("students") or 0, d.get("note", "")):
+        return jsonify({"error": "已存在同学院同名的班级台账"}), 409
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/classes/<int:row_id>")
+def remove_class(row_id):
+    if not store.delete_class(row_id):
+        return jsonify({"error": "未找到该班级台账"}), 404
+    return jsonify({"ok": True})
+
+
+@app.get("/api/classes/template.xlsx")
+def classes_tpl():
+    return _xlsx(imports.classes_template(), "班级台账导入模板.xlsx")
+
+
+@app.post("/api/classes/import")
+def import_classes():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "请选择文件"}), 400
+    try:
+        rows, errs = imports.parse_classes(f.read())
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"解析失败：{e}"}), 400
+    for r in rows:
+        store.upsert_class(r["college"], r["class_name"], r["head_teacher"], r["informant_sid"],
+                           r["informant_name"], r["students"], r["note"])
+    return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs)})
+
+
+@app.get("/api/roster/overview")
+def roster_overview():
+    users = store.list_users()
+    teachers = store.list_teachers()
+    informants = store.list_informants()
+    teaching = store.list_teaching()
+    classes = store.list_classes()
+    no_account = [i["sid"] for i in informants if not any(u["username"] == i["sid"] for u in users)]
+    return jsonify({
+        "users": {"total": len(users),
+                  "admin": sum(1 for u in users if u["role"] == "admin"),
+                  "operator": sum(1 for u in users if u["role"] == "operator"),
+                  "informant": sum(1 for u in users if u["role"] == "informant")},
+        "teachers": len(teachers), "informants": len(informants),
+        "teaching": len(teaching), "classes": len(classes),
+        "informants_without_account": len(no_account),
+        "pending_feedback": len(store.list_feedback(status="待归集")),
+    })
+
+
+# ------------------------------------------------------------------ 页面提交与归集
+@app.get("/api/feedback/pending")
+def pending_feedback():
+    rows = store.list_feedback(status="待归集")
+    return jsonify({"rows": rows, "count": len(rows)})
+
+
+@app.post("/api/feedback/collect")
+def collect_feedback():
+    rows = store.list_feedback(status="待归集")
+    if not rows:
+        return jsonify({"error": "没有待归集的页面提交"}), 400
+    df = pd.DataFrame([{
+        "学期": "", "信息员姓名": r["sname"], "信息员学号": r["sid"],
+        "学生信息员学院": r["college"], "任课教师姓名": r["teacher"],
+        "任课教师工号": r["teacher_id"], "任课教师单位": r["college"],
+        "课程": r["course"], "上课时间": r["class_time"],
+        "评价内容（主观题）": r["content"], "提交时间": r["submit_time"], "回复内容": "无",
+    } for r in rows])
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    path = os.path.join(store.UPLOADS, f"{stamp}_页面提交.xlsx")
+    with pd.ExcelWriter(path, engine="openpyxl") as w:
+        df.to_excel(w, index=False, startrow=3, sheet_name="信息员随堂评教结果统计EXCEL")
+    cfg = ai.load_config()
+    try:
+        res = engine.analyze(path, {"rules": cfg.get("rules"), "term": ""})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"归集后判定失败：{type(e).__name__} {e}"}), 400
+    m = res["metrics"]
+    labels = list(m.get("terms") or {})
+    term = labels[0] if len(labels) == 1 else (f"{m.get('ay')}学年（{len(labels)}个学期）" if labels else "页面提交")
+    res["metrics"]["term"] = term
+    res["config"]["term"] = term
+    bid = store.add_batch(f"页面提交·{term}", term, "信息员页面提交", path, res["config"], res["metrics"])
+    res["meta"] = {"id": bid, "name": f"页面提交·{term}", "term": term,
+                   "created_at": time.strftime("%Y-%m-%d %H:%M:%S"), "source_name": "信息员页面提交"}
+    store.save_cache(bid, res)
+    clear_agg_cache()
+    store.mark_feedback([r["id"] for r in rows], bid)
+    return jsonify({"ok": len(rows), "batch_id": bid, "term": term, "records": len(rows)})
+
+
+# ------------------------------------------------------------------ 信息员自助
+def _all_records_df():
+    frames = []
+    for b in store.list_batches():
+        res = _load(b["id"])
+        if res is not None and not res["records"].empty:
+            frames.append(res["records"])
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True)
+
+
+@app.get("/api/my/summary")
+def my_summary():
+    u = g.user
+    sid = u["username"]
+    df = _all_records_df()
+    mine = df[df["信息员学号"] == sid] if not df.empty else df
+    info = store.get_informant(sid) or {}
+    out = {"user": auth.me_payload(u), "info": info,
+           "records": 0, "valid": 0, "invalid": 0, "rate": None, "level": "",
+           "college_rank": None, "college_total": 0, "class_rank": None, "class_total": 0,
+           "invalid_rows": [], "terms": [], "submitted": 0, "pending": 0}
+    if mine.empty:
+        out["pending"] = len(store.list_feedback(sid=sid, status="待归集"))
+        out["submitted"] = len(store.list_feedback(sid=sid))
+        return jsonify(out)
+    n = len(mine)
+    nv = int((mine["valid"] == "有效").sum())
+    out.update({"records": n, "valid": nv, "invalid": n - nv, "rate": nv / n if n else None})
+    # 逐人指标（全量口径，规则取当前配置）
+    rules = rules_mod.merge(ai.load_config().get("rules"))
+    gdf = engine.aggregate(df, {"rules": rules, "term": ""})["informants"] if not df.empty else None
+    if gdf is not None:
+        row = gdf[gdf["信息员学号"] == sid]
+        if len(row):
+            r = row.iloc[0]
+            out["level"] = r["level"]
+            out["score"] = _num(r["score_total"])
+            same_col = gdf[gdf["college"] == r["college"]].sort_values("score_total", ascending=False)
+            out["college_rank"] = int(list(same_col["信息员学号"]).index(sid) + 1)
+            out["college_total"] = int(len(same_col))
+    cls = info.get("class_name") or ""
+    if gdf is not None:
+        cols = gdf.groupby("college").apply(
+            lambda s: pd.Series({"records": int(s["n"].sum()), "valid": int(s["valid"].sum())}),
+            include_groups=False).reset_index()
+        cols["rate"] = cols["valid"] / cols["records"].replace(0, 1)
+        cols = cols.sort_values("rate", ascending=False)
+        out["college_board"] = [{"college": r["college"], "rate": _num(r["rate"], 4),
+                                 "records": int(r["records"]), "valid": int(r["valid"])}
+                                for _, r in cols.iterrows()]
+    if cls:
+        peers = store.list_informants()
+        sids = [p["sid"] for p in peers if (p.get("class_name") or "") == cls]
+        sub = df[df["信息员学号"].isin(sids)]
+        if not sub.empty:
+            rate = sub.groupby("信息员学号")["valid"].apply(lambda s: (s == "有效").mean())
+            order = rate.sort_values(ascending=False)
+            if sid in order.index:
+                out["class_rank"] = int(list(order.index).index(sid) + 1)
+                out["class_total"] = int(len(order))
+        if gdf is not None:
+            same = gdf[gdf["信息员学号"].isin(sids)].sort_values("score_total", ascending=False)
+            out["class_board"] = [{"name": r["信息员姓名"], "rate": _num(r["rate"], 4),
+                                   "valid": int(r["valid"]), "n": int(r["n"]),
+                                   "score": _num(r["score_total"]), "level": r["level"],
+                                   "self": r["信息员学号"] == sid}
+                                  for _, r in same.iterrows()]
+    inv = mine[mine["valid"] == "无效"].sort_values("submit_dt", ascending=False).head(50)
+    out["invalid_rows"] = [{
+        "course": r["课程"], "teacher": r["任课教师姓名"] if "任课教师姓名" in mine.columns else "",
+        "class_time": r["上课时间"], "submit_time": r["submit_dt"].strftime("%Y-%m-%d %H:%M") if pd.notna(r["submit_dt"]) else "",
+        "reason": r["main_reason"], "score": _num(r["score"]),
+    } for _, r in inv.iterrows()]
+    terms = mine.groupby(["学年", "学期段"]).size()
+    out["terms"] = [{"label": f"{a}学年{b}", "records": int(c)} for (a, b), c in terms.items() if a]
+    out["submitted"] = len(store.list_feedback(sid=sid))
+    out["pending"] = len(store.list_feedback(sid=sid, status="待归集"))
+    return jsonify(out)
+
+
+@app.get("/api/my/records")
+def my_records():
+    sid = g.user["username"]
+    df = _all_records_df()
+    if df.empty:
+        return jsonify({"rows": [], "total": 0})
+    mine = df[df["信息员学号"] == sid].sort_values("submit_dt", ascending=False)
+    page = max(1, int(request.args.get("page") or 1))
+    size = min(100, max(5, int(request.args.get("size") or 20)))
+    sub = mine.iloc[(page - 1) * size: page * size]
+    rows = []
+    for _, r in sub.iterrows():
+        text = str(r["评价内容（主观题）"] if "评价内容（主观题）" in mine.columns else "")
+        rows.append({
+            "course": r["课程"], "teacher": r["任课教师姓名"] if "任课教师姓名" in mine.columns else "",
+            "class_time": r["上课时间"], "submit_time": r["submit_dt"].strftime("%Y-%m-%d %H:%M") if pd.notna(r["submit_dt"]) else "",
+            "valid": r["valid"], "reason": r["main_reason"], "score": _num(r["score"]),
+            "grade": r["grade"], "chars": int(r["chars"]) if "chars" in mine.columns else None,
+            "excerpt": (text[:16] + "…") if len(text) > 16 else text,
+        })
+    return jsonify({"rows": rows, "total": int(len(mine)), "page": page, "size": size})
+
+
+@app.post("/api/my/feedback")
+def submit_feedback():
+    u = g.user
+    d = request.get_json(force=True) or {}
+    need = ["course", "teacher", "class_time", "content"]
+    miss = [k for k in need if not (d.get(k) or "").strip()]
+    if miss:
+        return jsonify({"error": "请填写课程、任课教师、上课时间和评价内容"}), 400
+    content = d["content"].strip()
+    if len(content) < 15:
+        return jsonify({"error": "评价内容过短（至少 15 字），请具体描述课堂情况"}), 400
+    info = store.get_informant(u["username"]) or {}
+    college = info.get("college") or u.get("college") or ""
+    submit_time = (d.get("submit_time") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    store.add_feedback({
+        "sid": u["username"], "sname": u["name"], "college": college,
+        "class_name": info.get("class_name", ""),
+        "teacher": d["teacher"].strip(), "teacher_id": (d.get("teacher_id") or "").strip(),
+        "course": d["course"].strip(), "class_time": d["class_time"].strip(),
+        "content": content, "submit_time": submit_time,
+    })
+    return jsonify({"ok": True})
+
+
+@app.get("/api/my/feedback")
+def my_feedback():
+    rows = store.list_feedback(sid=g.user["username"])
+    return jsonify({"rows": rows, "count": len(rows)})
+
+
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8765))
-    print(f"教育督导中心信息员评教分析平台已启动： http://127.0.0.1:{port}")
-    app.run(host="127.0.0.1", port=port, debug=False)
+    port = int(os.environ.get("PORT", 8766))
+    print(f"服务器版已启动： http://0.0.0.0:{port}")
+    app.run(host="0.0.0.0", port=port, debug=False)

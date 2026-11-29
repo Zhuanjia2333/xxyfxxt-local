@@ -38,6 +38,7 @@ if errorlevel 1 (
 )
 
 echo [3/3] 启动服务，浏览器将自动打开 ...
+set PORT=8765
 start "" "http://127.0.0.1:8765"
 echo.
 echo   访问地址： http://127.0.0.1:8765
