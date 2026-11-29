@@ -20,44 +20,54 @@
       </div>
     </div>
     <nav class="nav">
-      <div class="group" data-roles="admin,supervisor,college">分析视图</div>
-      <a href="#overview" data-page="overview" data-roles="admin,supervisor,college" class="active">
+      <div class="group" data-roles="admin,supervisor,college,station">分析视图</div>
+      <a href="#overview" data-page="overview" data-roles="admin,supervisor,college,station" class="active">
         <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         概览</a>
-      <a href="#records" data-page="records" data-roles="admin,supervisor,college">
+      <a href="#records" data-page="records" data-roles="admin,supervisor,college,station">
         <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/><circle cx="20" cy="19" r="2.2"/></svg>
         判定明细</a>
-      <a href="#colleges" data-page="colleges" data-roles="admin,supervisor,college">
+      <a href="#colleges" data-page="colleges" data-roles="admin,supervisor,college,station">
         <svg viewBox="0 0 24 24"><path d="M4 20V9l8-5 8 5v11"/><path d="M9 20v-6h6v6"/></svg>
         学院分析</a>
       <a href="#informants" data-page="informants" data-roles="admin,supervisor">
         <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.4 2.9-5 5.5-5s4.9 1.6 5.5 5"/><path d="M16 7.5a2.8 2.8 0 010 5.4M18 19c-.2-2.4-1-3.8-2.4-4.6"/></svg>
         信息员考核</a>
-      <div class="group" data-roles="admin,supervisor,college">考核与输出</div>
-      <a href="#exam" data-page="exam" data-roles="admin,supervisor,college">
+      <div class="group" data-roles="admin,supervisor,college,station">考核与输出</div>
+      <a href="#exam" data-page="exam" data-roles="admin,supervisor,college,station">
         <svg viewBox="0 0 24 24"><path d="M7 3h10v4H7z"/><rect x="4" y="6" width="16" height="15" rx="2"/><path d="M8 12h8M8 16h5"/></svg>
         学院考核</a>
-      <a href="#export" data-page="export" data-roles="admin,supervisor,college">
+      <a href="#export" data-page="export" data-roles="admin,supervisor,college,station">
         <svg viewBox="0 0 24 24"><path d="M12 3v11m0 0l-4-4m4 4l4-4"/><path d="M4 17v3h16v-3"/></svg>
         报表导出</a>
+      <a href="#files" data-page="files" data-roles="admin,supervisor,college,station">
+        <svg viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v10H4z"/><path d="M4 7V5h6l2 2"/></svg>
+        文件中心</a>
+      <a href="#certs" data-page="certs" data-roles="admin,supervisor">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="5"/><path d="M9 13.5L8 21l4-2 4 2-1-7.5"/></svg>
+        奖状颁发</a>
       <a href="#chat" data-page="chat" data-roles="admin,supervisor">
         <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>
         数据问答</a>
-      <div class="group" data-roles="informant">我的</div>
-      <a href="#my" data-page="my" data-roles="informant">
+      <div class="group" data-roles="informant,station">我的</div>
+      <a href="#my" data-page="my" data-roles="informant,station">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5 20c.8-4 3.6-6 7-6s6.2 2 7 6"/></svg>
         我的反馈</a>
-      <a href="#submit" data-page="submit" data-roles="informant">
+      <a href="#submit" data-page="submit" data-roles="informant,station">
         <svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M6 16l9-9 3 3-9 9H6z"/></svg>
         继续评教</a>
-      <div class="group" data-roles="admin,supervisor">数据与配置</div>
+      <div class="group" data-roles="admin,supervisor,college,informant,station">通知</div>
+      <a href="#notices" data-page="notices" data-roles="admin,supervisor,college,informant,station">
+        <svg viewBox="0 0 24 24"><path d="M4 10v4h3l6 4V6L7 10z"/><path d="M16 9a4 4 0 010 6"/></svg>
+        公告</a>
+      <div class="group" data-roles="admin,supervisor,college">数据与配置</div>
       <a href="#import" data-page="import" data-roles="admin,supervisor">
         <svg viewBox="0 0 24 24"><path d="M12 21V10m0 0l-4 4m4-4l4 4"/><path d="M4 8V4h16v4"/></svg>
         数据导入<span class="dot" id="batch-count">0</span></a>
-      <a href="#roster" data-page="roster" data-roles="admin">
+      <a href="#roster" data-page="roster" data-roles="admin,supervisor,college">
         <svg viewBox="0 0 24 24"><path d="M5 4h9l5 5v11H5z"/><path d="M14 4v5h5"/><path d="M8 13h8M8 17h5"/></svg>
         名册管理</a>
-      <a href="#users" data-page="users" data-roles="admin">
+      <a href="#users" data-page="users" data-roles="admin,supervisor,college">
         <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c.5-3.2 2.7-5 5.5-5 1.4 0 2.6.4 3.6 1.2"/><path d="M16 15v6M13 18h6"/></svg>
         账号管理</a>
       <a href="#rules" data-page="rules" data-roles="admin,supervisor">

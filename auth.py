@@ -14,7 +14,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import store
 
-ROLES = {"admin": "系统管理员", "supervisor": "督导中心", "college": "二级学院", "informant": "学生信息员"}
+ROLES = {"admin": "系统管理员", "supervisor": "督导中心", "college": "二级学院", "informant": "学生信息员",
+         "station": "站长"}
 LEGACY_ROLES = {"operator": "supervisor"}
 DEFAULT_ADMIN = ("admin", "admin123")
 FAIL_LIMIT = 5

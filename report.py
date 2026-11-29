@@ -2,6 +2,7 @@
 """学期分析总结报告（Markdown），可直接粘进 Word 或飞书文档再排版。"""
 from __future__ import annotations
 
+import re
 import time
 
 
@@ -44,7 +45,7 @@ def build_report(res: dict, ledger: dict | None = None) -> str:
     lines.append("")
     lines.append(f"从履职节奏看，课后 7 日内提交占 {_p(m['within7_rate'])}，早于上课时间提交 {m['early']:,} 条（{_p(m['early_rate'])}）；"
                  f"存在“单日提交≥10 条且占个人总量≥50%”突击填报行为的信息员占 {_p(m['batch_share'])}。"
-                 f"说明反馈总体可用，但“先填后听、集中补填”的问题仍然明显。")
+                 f"说明反馈总体可用，但**“先填后听、集中补填”的问题仍然明显**。")
     lines.append("")
     lines.append("## 二、无效反馈的结构")
     lines.append("")
@@ -56,7 +57,7 @@ def build_report(res: dict, ledger: dict | None = None) -> str:
     lines.append("")
     lines.append(f"整段与他人文字完全相同且≥{j.get('dup_invalid', 3)} 次的反馈 {m['dup_rows']} 条，涉及 {m['dup_persons']} 名信息员，单条最多重复 {m['dup_max']} 次；"
                  f"同一信息员对同一课程重复提交同一文本 {m['self_dup']} 条。前三位主因合计占无效反馈的 "
-                 f"{sum(i['share'] for i in top[:3])*100:.1f}%，其中“篇幅不足、要素单一、整段照搬”属于最易通过系统校验和培训解决的类型。")
+                 f"{sum(i['share'] for i in top[:3])*100:.1f}%，其中**“篇幅不足、要素单一、整段照搬”属于最易通过系统校验和培训解决的类型**。")
     lines.append("")
     lines.append("## 三、信息员所属学院比较")
     lines.append("")
@@ -108,11 +109,11 @@ def build_report(res: dict, ledger: dict | None = None) -> str:
     lines.append("")
     lines.append("## 六、问题与建议")
     lines.append("")
-    lines.append("1. **模板化与集中补填是主要矛盾。** 整段重复与突击填报高度重合，建议导出即判、当场退回重填，并在系统中增加有效字数、课程匹配、提交时间窗三项校验。")
-    lines.append("2. **零有效信息员要一人一策。** 对全部无效的信息员由学院约谈、限期一个月整改；连续两学期不合格的按程序更换，空缺岗位 2 周内补齐。")
-    lines.append("3. **把可核验指标纳入学院日常管理。** 有效率、模板重复率、零有效人数、按时提交率按月通报，避免学期末一次性追责。")
-    lines.append("4. **补齐两项制度空白。** 一是固定班级台账，使配备率可核算；二是开通回复功能，使“收集—核实—整改—销号”闭环可核验。")
-    lines.append("5. **判定结果的使用边界要守住。** 无效反馈不作为教师评价依据；有效反馈反映的问题按教学问题流程转办，避免信息员与被评教师对立。")
+    lines.append("（一）反馈内容模板化、期末集中补填的问题仍然突出。整段重复与突击填报高度重合，**建议实行导出即判、当场退回重填**，并在系统中增加有效字数、课程匹配、提交时间窗三项校验。")
+    lines.append("（二）对全部反馈无效的信息员实行一人一策。由所属学院约谈并限期一个月整改，连续两学期不合格的按程序更换，空缺岗位两周内补齐。")
+    lines.append("（三）将可核验指标纳入学院日常管理。有效率、模板重复率、零有效人数、按时提交率按月通报，避免期末一次性追责。")
+    lines.append("（四）补齐两项制度空白。一是固定班级台账，使配备率可核算；二是开通回复功能，使收集、核实、整改、销号形成闭环。")
+    lines.append("（五）严格把握判定结果的使用边界。无效反馈不作为教师评价依据；有效反馈反映的问题按教学问题流程转办，避免信息员与被评教师对立。")
     lines.append("")
     lines.append("## 附：口径说明")
     lines.append("")
@@ -133,6 +134,10 @@ def build_html(res: dict, ledger: dict | None = None) -> str:
     """简易 HTML 版报告，便于直接打印或发群。"""
     md = build_report(res, ledger)
     import html as _h
+    _pat = re.compile(r"\*\*(.+?)\*\*")
+
+    def _md(s):
+        return _pat.sub(r"<strong>\1</strong>", _h.escape(str(s)))
     rows = []
     in_table = False
     for line in md.split("\n"):
@@ -143,23 +148,23 @@ def build_html(res: dict, ledger: dict | None = None) -> str:
             tag = "th" if not in_table else "td"
             if not in_table:
                 in_table = True
-                rows.append("<table><thead><tr>" + "".join(f"<th>{_h.escape(c)}</th>" for c in cells) + "</tr></thead><tbody>")
+                rows.append("<table><thead><tr>" + "".join(f"<th>{_md(c)}</th>" for c in cells) + "</tr></thead><tbody>")
             else:
-                rows.append("<tr>" + "".join(f"<td>{_h.escape(c)}</td>" for c in cells) + "</tr>")
+                rows.append("<tr>" + "".join(f"<td>{_md(c)}</td>" for c in cells) + "</tr>")
             continue
         if in_table:
             rows.append("</tbody></table>")
             in_table = False
         if line.startswith("# "):
-            rows.append(f"<h1>{_h.escape(line[2:])}</h1>")
+            rows.append(f"<h1>{_md(line[2:])}</h1>")
         elif line.startswith("## "):
-            rows.append(f"<h2>{_h.escape(line[3:])}</h2>")
+            rows.append(f"<h2>{_md(line[3:])}</h2>")
         elif line.startswith("> "):
-            rows.append(f"<blockquote>{_h.escape(line[2:])}</blockquote>")
+            rows.append(f"<blockquote>{_md(line[2:])}</blockquote>")
         elif line.strip().startswith("1. ") or line.strip()[:2] in ("2.", "3.", "4.", "5.") or line.strip().startswith(("1.", "2.", "3.", "4.", "5.")):
-            rows.append(f"<p class='li'>{_h.escape(line.strip())}</p>")
+            rows.append(f"<p class='li'>{_md(line.strip())}</p>")
         elif line.strip():
-            rows.append(f"<p>{_h.escape(line)}</p>")
+            rows.append(f"<p>{_md(line)}</p>")
     if in_table:
         rows.append("</tbody></table>")
     body = "\n".join(rows)

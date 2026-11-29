@@ -253,6 +253,52 @@ def build_xlsx(res: dict, ledger: dict | None = None, template: str = "full") ->
     return bio.getvalue()
 
 
+def build_source(res: dict) -> bytes:
+    """源数据导出：逐条原始上报字段（按当前统计范围/学院视角裁剪）。"""
+    df = res.get("records")
+    if df is None:
+        df = pd.DataFrame()
+    cols = [c for c in ("学期", "信息员姓名", "信息员学号", "学生信息员学院", "任课教师姓名",
+                        "任课教师工号", "任课教师单位", "课程", "上课时间", "上课地点",
+                        "评价内容（主观题）", "提交时间", "回复内容") if c in df.columns]
+    if not cols:
+        cols = list(df.columns)
+    out = df[cols].copy()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "源数据"
+    ws.sheet_view.showGridLines = False
+    ws.append([f"信息员评教源数据（{len(out):,} 条）"])
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max(1, len(cols)))
+    ws.cell(1, 1).font = TITLE_FONT
+    ws.row_dimensions[1].height = 26
+    ws.append(cols)
+    for c in ws[2]:
+        c.font = HEAD_FONT
+        c.fill = HEAD_FILL
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = BORDER
+    for row in out.itertuples(index=False):
+        ws.append(["" if (v is None or (isinstance(v, float) and pd.isna(v))) else v for v in row])
+    widths = {"评价内容（主观题）": 70, "课程": 26, "上课时间": 24, "提交时间": 20,
+              "信息员姓名": 10, "信息员学号": 14, "学生信息员学院": 22, "任课教师姓名": 12,
+              "任课教师工号": 12, "任课教师单位": 22, "上课地点": 22, "学期": 22, "回复内容": 20}
+    for i, c in enumerate(cols, 1):
+        ws.column_dimensions[get_column_letter(i)].width = widths.get(c, 16)
+    for row in ws.iter_rows(min_row=3, max_row=ws.max_row, max_col=len(cols)):
+        for cell in row:
+            cell.font = BODY_FONT
+            cell.alignment = Alignment(vertical="top", wrap_text=False)
+    ws.freeze_panes = ws.cell(3, 1)
+    ws.auto_filter.ref = f"A2:{get_column_letter(len(cols))}{ws.max_row}"
+    ws.page_setup.orientation = "landscape"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
 def save_xlsx(res, path, ledger=None):
     with open(path, "wb") as f:
         f.write(build_xlsx(res, ledger))

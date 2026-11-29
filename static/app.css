@@ -309,3 +309,18 @@ table.data tfoot td{padding:10px 12px;font-weight:600;background:#f7f9fc;border-
 /* 角色徽章：督导中心 / 二级学院 */
 .badge.role-supervisor{background:#e8f0f8;color:#1F4E79}
 .badge.role-college{background:#eef4ec;color:#3f6b3f}
+
+/* 公告 / 文件中心 / 奖状 */
+.notice-item{border:1px solid var(--line);border-radius:10px;background:#fff;padding:16px 18px;margin-bottom:12px}
+.notice-item .hd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.notice-item .ttl{font-size:15px;font-weight:650;color:var(--navy)}
+.notice-item .meta{font-size:12px;color:var(--muted)}
+.notice-item .body{font-size:13.5px;line-height:1.85;color:#233;white-space:pre-wrap}
+.notice-item .ops{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.file-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-bottom:1px dashed var(--line)}
+.file-row:last-child{border-bottom:0}
+.file-row .nm{font-size:13.5px;font-weight:600;color:#20364d}
+.file-row .ds{font-size:12px;color:var(--muted);margin-top:3px}
+.file-row .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.cert-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;background:#fff}
+.cert-row .nm{font-size:13px}

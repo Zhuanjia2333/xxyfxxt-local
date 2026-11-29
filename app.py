@@ -61,10 +61,24 @@ def _guard():
     role = g.user.get("role")
     if path.startswith(MY_PREFIX):
         return None
+    if path.startswith("/api/notices"):
+        return None      # 公告：登录即可读；发布权限在接口内按角色校验
     if role == "informant":
         if auth.wants_json():
             return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
         return redirect(url_for("index"))
+    if role == "station":
+        # 站长：只读本院数据 + 本人在「报送」页提交，不能进管理类接口
+        if path.startswith(("/api/users", "/api/informants", "/api/stations", "/api/roster",
+                            "/api/teachers", "/api/teaching", "/api/classes", "/api/feedback",
+                            "/api/rules", "/api/recalc", "/api/settings", "/api/chat", "/api/certificates")):
+            return jsonify({"error": "站长账号没有该操作权限", "code": "forbidden"}), 403
+        if path.startswith("/api/batches") and request.method != "GET":
+            return jsonify({"error": "站长账号为只读权限", "code": "forbidden"}), 403
+    if path.startswith("/api/stations") and role not in STAFF:
+        return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
+    if role == "college" and path.startswith("/api/stations") and request.method == "DELETE":
+        return jsonify({"error": "删除站长仅督导中心或系统管理员可操作", "code": "forbidden"}), 403
     if path.startswith(ADMIN_ONLY) and role != "admin":
         return jsonify({"error": "仅系统管理员可操作", "code": "forbidden"}), 403
     if path.startswith("/api/users") and role not in STAFF:
@@ -266,7 +280,7 @@ COLLEGE_VIEW_MAX = 12
 
 def _my_college():
     u = getattr(g, "user", None) or {}
-    return (u.get("college") or "").strip() if u.get("role") == "college" else ""
+    return (u.get("college") or "").strip() if u.get("role") in ("college", "station") else ""
 
 
 def _zero_metrics(base):
@@ -606,13 +620,44 @@ def export_xlsx(bid):
     meta = res.get("meta") or {}
     b = store.get_batch(bid) if bid else None
     led = {} if meta.get("aggregate") else store.get_ledger(bid)
-    data = exporter.build_xlsx(res, led, template=(request.args.get("template") or "full"))
+    tpl = (request.args.get("template") or "full")
+    if tpl == "source":
+        data = exporter.build_source(res)
+        tag0 = meta.get("term") or (b or {}).get("term") or (b or {}).get("name") or "统计范围"
+        fn = f"信息员评教源数据_{tag0}_{time.strftime('%Y%m%d')}.xlsx"
+        return send_file(io.BytesIO(data), as_attachment=True, download_name=fn,
+                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    data = exporter.build_xlsx(res, led, template=tpl)
     tag = meta.get("term") or (b or {}).get("term") or (b or {}).get("name") or "统计范围"
     tname = {"brief": "学院简报", "informant": "信息员考核单", "detail": "明细核查单"}.get(
         (request.args.get("template") or "full"), "完整台账")
     fn = f"信息员评教质量分析_{tname}_{tag}_{time.strftime('%Y%m%d')}.xlsx"
     return send_file(io.BytesIO(data), as_attachment=True, download_name=fn,
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/batches/<int:bid>/source-file")
+def source_file(bid):
+    """原始上报文件调阅：校级返回上传原表；学院/站长返回本院源数据。"""
+    b = store.get_batch(bid)
+    if not b:
+        return jsonify({"error": "批次不存在"}), 404
+    role = g.user["role"]
+    if role in ("college", "station"):
+        res = _college_view(_scope_res(bid))
+        if not res:
+            return jsonify({"error": "批次不存在"}), 404
+        data = exporter.build_source(res)
+        fn = f"本院源数据_{(res.get('meta') or {}).get('term') or b.get('term') or b.get('name') or ''}_{time.strftime('%Y%m%d')}.xlsx"
+        return send_file(io.BytesIO(data), as_attachment=True, download_name=fn,
+                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    path = b.get("stored_path") or ""
+    if not path or not os.path.exists(path):
+        return jsonify({"error": "原始文件已不在服务器上（可能被清理），请使用「源数据导出」"}), 404
+    name = b.get("source_name") or os.path.basename(path)
+    if not name.lower().endswith((".xlsx", ".xls", ".xlsm")):
+        name += ".xlsx"
+    return send_file(path, as_attachment=True, download_name=name)
 
 
 @app.get("/api/batches/<int:bid>/report")
@@ -1149,6 +1194,276 @@ def import_informants():
                     "accounts_conflict": synced["conflict_count"]})
 
 
+# ------------------------------------------------------------------ 站长名册
+STATION_HEADERS = ["工号", "姓名", "学院", "状态", "手机", "备注"]
+
+
+@app.get("/api/stations")
+def list_stations():
+    rows = store.list_stations()
+    mycol = _my_college()
+    if mycol:
+        rows = [r for r in rows if (r.get("college") or "") == mycol]
+    return jsonify({"rows": rows})
+
+
+@app.post("/api/stations")
+def create_station():
+    d = request.get_json(silent=True) or {}
+    tid = str(d.get("tid") or "").strip()
+    name = str(d.get("name") or "").strip()
+    if not tid or not name:
+        return jsonify({"error": "工号与姓名必填"}), 400
+    if store.get_station(tid):
+        return jsonify({"error": f"工号 {tid} 已在站长名册中"}), 409
+    mycol = _my_college()
+    college = mycol or str(d.get("college") or "").strip()
+    if not college:
+        return jsonify({"error": "请填写所属学院"}), 400
+    status = d.get("status") or "在册"
+    store.upsert_station(tid, name, college, status, d.get("phone", ""), d.get("note", ""))
+    acc = None
+    if status == "在册" and not store.get_user(tid):
+        store.upsert_user(tid, name, "station", college, "", "启用", auth.hashpw(tid), 1)
+        acc = tid
+    return jsonify({"ok": True, "tid": tid, "account_created": acc})
+
+
+@app.put("/api/stations/<tid>")
+def update_station(tid):
+    old = store.get_station(tid)
+    if not old:
+        return jsonify({"error": "未找到该站长"}), 404
+    d = request.get_json(silent=True) or {}
+    name = str(d.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "姓名必填"}), 400
+    mycol = _my_college()
+    if mycol and (old.get("college") or "") != mycol:
+        return jsonify({"error": "只能维护本学院站长"}), 403
+    college = mycol or str(d.get("college") or old.get("college") or "").strip()
+    store.upsert_station(tid, name, college, d.get("status") or old.get("status") or "在册",
+                         d.get("phone", old.get("phone") or ""), d.get("note", old.get("note") or ""))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/stations/<tid>/reset-password")
+def reset_station_password(tid):
+    info = store.get_station(tid)
+    if not info:
+        return jsonify({"error": "未找到该站长"}), 404
+    mycol = _my_college()
+    if mycol and (info.get("college") or "") != mycol:
+        return jsonify({"error": "只能重置本学院站长密码"}), 403
+    pw = tid
+    u = store.get_user(tid)
+    if u:
+        if u["role"] != "station":
+            return jsonify({"error": "该工号对应非站长账号，请在账号管理处理"}), 400
+        store.set_user_password(u["id"], auth.hashpw(pw), 1)
+    else:
+        store.upsert_user(tid, info.get("name") or "", "station", info.get("college") or "",
+                          "", "启用", auth.hashpw(pw), 1)
+    return jsonify({"ok": True, "password": pw, "account_created": not bool(u)})
+
+
+@app.delete("/api/stations/<tid>")
+def remove_station(tid):
+    n = store.delete_station(tid)
+    if not n:
+        return jsonify({"error": "未找到该站长"}), 404
+    return jsonify({"ok": True})
+
+
+@app.get("/api/stations/template.xlsx")
+def stations_tpl():
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "站长名册"
+    ws.append(STATION_HEADERS)
+    for i, c in enumerate(ws[1], 1):
+        c.font = Font(name="微软雅黑", bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1F4E79")
+        c.alignment = Alignment(horizontal="center")
+        ws.column_dimensions[chr(64 + i)].width = 18
+    ws.append(["T20260101", "张力", "文旅学院", "在册", "13800000000", "示例行，导入前请删除"])
+    bio = io.BytesIO()
+    wb.save(bio)
+    return _xlsx(bio.getvalue(), "站长名册导入模板.xlsx")
+
+
+@app.post("/api/stations/import")
+def import_stations():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "请选择文件"}), 400
+    try:
+        df = pd.read_excel(io.BytesIO(f.read()))
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"解析失败：{e}"}), 400
+    cols = {str(c).strip(): c for c in df.columns}
+    need = [c for c in ("工号", "姓名") if c not in cols]
+    if need:
+        return jsonify({"error": f"缺少列：{'、'.join(need)}"}), 400
+    mycol = _my_college()
+    ok, errs = 0, []
+    for idx, r in df.iterrows():
+        tid = str(r[cols["工号"]] or "").strip()
+        name = str(r[cols["姓名"]] or "").strip()
+        if not tid or tid.lower() == "nan" or not name or name.lower() == "nan":
+            errs.append(f"第 {idx + 2} 行：工号或姓名为空")
+            continue
+        college = mycol or (str(r[cols["学院"]]).strip() if "学院" in cols and pd.notna(r[cols["学院"]]) else "")
+        if not college:
+            errs.append(f"第 {idx + 2} 行：缺少学院")
+            continue
+        status = str(r[cols["状态"]]).strip() if "状态" in cols and pd.notna(r[cols["状态"]]) else "在册"
+        phone = str(r[cols["手机"]]).strip() if "手机" in cols and pd.notna(r[cols["手机"]]) else ""
+        note = str(r[cols["备注"]]).strip() if "备注" in cols and pd.notna(r[cols["备注"]]) else ""
+        store.upsert_station(tid, name, college, status, phone, note)
+        if status == "在册" and not store.get_user(tid):
+            store.upsert_user(tid, name, "station", college, "", "启用", auth.hashpw(tid), 1)
+        ok += 1
+    return jsonify({"ok": ok, "errors": errs[:50], "error_count": len(errs)})
+
+
+# ------------------------------------------------------------------ 公告
+@app.get("/api/notices")
+def list_notices():
+    role = g.user["role"]
+    mycol = _my_college()
+    rows = store.list_notices()
+    out = []
+    for n in rows:
+        aud = (n.get("audience") or "all")
+        college = (n.get("from_college") or "")
+        if role == "admin":
+            out.append(n)
+        elif role == "supervisor":
+            out.append(n)
+        elif role in ("college", "station"):
+            if aud in ("all", "college") or college == mycol:
+                out.append(n)
+            elif aud == "informant" and college == mycol:
+                out.append(n)
+        else:  # informant
+            if aud == "all" or (aud == "informant" and college == mycol):
+                out.append(n)
+    return jsonify({"rows": out, "can_post": role in ("admin", "supervisor", "college")})
+
+
+@app.post("/api/notices")
+def create_notice():
+    role = g.user["role"]
+    if role not in ("admin", "supervisor", "college"):
+        return jsonify({"error": "当前账号不能发布公告"}), 403
+    d = request.get_json(silent=True) or {}
+    title = str(d.get("title") or "").strip()
+    body = str(d.get("body") or "").strip()
+    if not title or not body:
+        return jsonify({"error": "标题与正文必填"}), 400
+    aud = str(d.get("audience") or "").strip()
+    allowed = {"admin": ("all", "college", "informant", "station"),
+               "supervisor": ("college", "informant", "station", "all"),
+               "college": ("informant", "station")}[role]
+    if aud not in allowed:
+        return jsonify({"error": "发布对象不在权限范围内"}), 403
+    mycol = g.user.get("college") or ""
+    if role == "college" and not mycol:
+        return jsonify({"error": "学院账号未绑定学院"}), 400
+    nid = store.add_notice(title, body, role, g.user.get("name") or "", mycol, aud)
+    return jsonify({"ok": True, "id": nid})
+
+
+@app.delete("/api/notices/<int:nid>")
+def remove_notice(nid):
+    role = g.user["role"]
+    row = next((n for n in store.list_notices() if n["id"] == nid), None)
+    if not row:
+        return jsonify({"error": "公告不存在"}), 404
+    if role == "admin":
+        pass
+    elif role == "supervisor" and row["from_role"] in ("admin", "supervisor", "college"):
+        pass
+    elif role == "college" and row["from_role"] == "college" and row["from_college"] == (g.user.get("college") or ""):
+        pass
+    else:
+        return jsonify({"error": "只能删除本人（或本级）发布的公告"}), 403
+    store.delete_notice(nid)
+    return jsonify({"ok": True})
+
+
+# ------------------------------------------------------------------ 优秀信息员奖状
+@app.get("/api/certificates")
+def certificates():
+    role = g.user["role"]
+    if role not in ("admin", "supervisor"):
+        return jsonify({"error": "奖状打印仅督导中心与系统管理员可操作"}), 403
+    bid = request.args.get("batch") or request.args.get("bid") or ""
+    sids = [s for s in (request.args.get("sids") or "").split(",") if s.strip()]
+    res = _college_view(_scope_res(int(bid))) if str(bid).isdigit() else None
+    if not res:
+        return jsonify({"error": "请先选择批次"}), 400
+    gdf = res["informants"]
+    pick = gdf[gdf["信息员学号"].astype(str).isin(sids)] if sids else gdf[gdf["level"] == "优秀"]
+    term = (res.get("meta") or {}).get("term") or (res.get("metrics") or {}).get("term") or ""
+    rows = []
+    for _, r in pick.iterrows():
+        rows.append({"name": r["信息员姓名"], "sid": r["信息员学号"], "college": r.college,
+                     "score": round(float(r["score_total"]), 1), "level": r["level"]})
+    return Response(_cert_html(rows, term), mimetype="text/html")
+
+
+def _cert_html(rows, term):
+    import html as _h
+    cards = []
+    for i, r in enumerate(rows):
+        cards.append(f"""
+<section class="cert">
+  <div class="cert-in">
+    <div class="cert-no">泸州职业技术学院 · 教育督导中心</div>
+    <h1>优秀学生信息员</h1>
+    <div class="cert-sub">荣 誉 证 书</div>
+    <div class="cert-body">
+      <p><b>{_h.escape(str(r['name']))}</b>（学号 {_h.escape(str(r['sid']))}，{_h.escape(str(r['college']))}）：</p>
+      <p>在 {_h.escape(term or '本学年')} 学生信息员随堂评教工作中，认真履职、反馈质量突出，
+      经教育督导中心评定，授予“优秀学生信息员”称号，特发此证。</p>
+      <p class="cert-score">综合得分 {r['score']} 分</p>
+    </div>
+    <div class="cert-foot">
+      <div class="seal">教育督导中心<br>（盖章）</div>
+      <div class="date">{time.strftime('%Y年%m月%d日')}</div>
+    </div>
+  </div>
+</section>""")
+    if not cards:
+        cards.append('<section class="cert"><div class="cert-in"><p>当前范围内没有优秀信息员，请先在「信息员考核」确认名额。</p></div></section>')
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>优秀学生信息员荣誉证书</title>
+<style>
+@page{{size:A4 landscape;margin:0}}
+*{{box-sizing:border-box}}
+body{{margin:0;font-family:"Microsoft YaHei","PingFang SC",serif;background:#f5f6f8}}
+.cert{{width:297mm;height:210mm;padding:12mm;page-break-after:always;background:#fff;margin:0 auto}}
+.cert-in{{height:100%;border:3px double #1F4E79;padding:14mm 20mm;position:relative;background:
+radial-gradient(circle at 50% 42%, #ffffff 0%, #fbfcfe 60%, #f3f7fb 100%)}}
+.cert-no{{font-size:11pt;color:#7a8899;letter-spacing:2px}}
+h1{{text-align:center;font-size:44pt;color:#8a1f1f;letter-spacing:14px;margin:8mm 0 2mm;font-family:"STKaiti","KaiTi",serif}}
+.cert-sub{{text-align:center;font-size:16pt;color:#1F4E79;letter-spacing:8px;margin-bottom:10mm}}
+.cert-body{{font-size:14pt;line-height:2.1;color:#22364a;text-indent:2em}}
+.cert-body b{{font-size:17pt;color:#102a42;border-bottom:1px solid #999;padding:0 6px}}
+.cert-score{{text-align:right;color:#7a8899;font-size:12pt;text-indent:0}}
+.cert-foot{{position:absolute;left:20mm;right:20mm;bottom:16mm;display:flex;justify-content:flex-end;align-items:flex-end;gap:30mm}}
+.seal{{width:38mm;height:38mm;border:2px solid #b23a3a;border-radius:50%;color:#b23a3a;
+display:flex;align-items:center;justify-content:center;text-align:center;font-size:9.5pt;line-height:1.5;transform:rotate(-12deg)}}
+.date{{font-size:12pt;color:#22364a}}
+@media print{{body{{background:#fff}} .cert{{margin:0}}}}
+</style></head><body>{''.join(cards)}
+<script>window.addEventListener("load",function(){{setTimeout(function(){{try{{window.print()}}catch(e){{}}}},400)}});</script>
+</body></html>"""
+
+
 @app.get("/api/teaching")
 def list_teaching():
     return jsonify({"rows": store.list_teaching()})
@@ -1274,6 +1589,7 @@ def roster_overview():
     users = store.list_users()
     teachers = store.list_teachers()
     informants = store.list_informants()
+    stations = store.list_stations()
     teaching = store.list_teaching()
     classes = store.list_classes()
     mycol = _my_college()
@@ -1281,6 +1597,7 @@ def roster_overview():
         users = [u for u in users if (u.get("college") or "") == mycol]
         teachers = [t for t in teachers if (t.get("college") or "") == mycol]
         informants = [i for i in informants if (i.get("college") or "") == mycol]
+        stations = [s for s in stations if (s.get("college") or "") == mycol]
         classes = [c for c in classes if (c.get("college") or "") == mycol]
         teaching = []
     active_sids = {(i["sid"] or "").strip() for i in informants if (i.get("status") or "在册") == "在册"}
@@ -1292,8 +1609,9 @@ def roster_overview():
                   "admin": sum(1 for u in users if u["role"] == "admin"),
                   "supervisor": sum(1 for u in users if u["role"] == "supervisor"),
                   "college": sum(1 for u in users if u["role"] == "college"),
-                  "informant": sum(1 for u in users if u["role"] == "informant")},
-        "teachers": len(teachers), "informants": len(informants),
+                  "informant": sum(1 for u in users if u["role"] == "informant"),
+                  "station": sum(1 for u in users if u["role"] == "station")},
+        "teachers": len(teachers), "informants": len(informants), "stations": len(stations),
         "teaching": len(teaching), "classes": len(classes),
         "informants_without_account": len(no_account),
         "accounts_not_in_roster": len(extra),
@@ -1304,10 +1622,27 @@ def roster_overview():
 def _sync_roster_accounts(dry_run=False):
     """名册 → 账号 彻底同步：缺号补建（初始密码=学号）、姓名学院对齐、离册账号停用。"""
     informants = store.list_informants()
+    stations = store.list_stations()
     users = store.list_users()
     by_name = {u["username"]: u for u in users}
     created, updated, disabled, conflicts = [], [], [], []
     active = []
+    active_tids = []
+    for st in stations:      # 站长：工号即账号，角色 station
+        tid = (st.get("tid") or "").strip()
+        if not tid or (st.get("status") or "在册") != "在册":
+            continue
+        active_tids.append(tid)
+        u = by_name.get(tid)
+        if not u:
+            created.append({"username": tid, "name": st.get("name") or "", "college": st.get("college") or "",
+                            "role": "station"})
+        elif u["role"] != "station":
+            conflicts.append({"username": tid, "role": u["role"],
+                              "role_name": auth.ROLES.get(u["role"], u["role"])})
+        elif (u.get("name") or "") != (st.get("name") or "") or (u.get("college") or "") != (st.get("college") or ""):
+            updated.append({"username": tid, "name": st.get("name") or "", "college": st.get("college") or "",
+                            "role": "station"})
     for i in informants:
         sid = (i.get("sid") or "").strip()
         if not sid or (i.get("status") or "在册") != "在册":
@@ -1330,11 +1665,13 @@ def _sync_roster_accounts(dry_run=False):
 
     if not dry_run:
         for c in created:
-            store.upsert_user(c["username"], c["name"], "informant", c["college"], "", "启用",
+            role = c.get("role") or "informant"
+            store.upsert_user(c["username"], c["name"], role, c["college"], "", "启用",
                               auth.hashpw(c["username"]), 1)
         for c in updated:
             u = by_name[c["username"]]
-            store.upsert_user(c["username"], c["name"], "informant", c["college"],
+            role = c.get("role") or "informant"
+            store.upsert_user(c["username"], c["name"], role, c["college"],
                               u.get("phone") or "", u.get("status") or "启用")
         for d in disabled:
             u = by_name[d["username"]]
@@ -1414,7 +1751,7 @@ def my_summary():
     sid = u["username"]
     df = _all_records_df()
     mine = df[df["信息员学号"] == sid] if not df.empty else df
-    info = store.get_informant(sid) or {}
+    info = store.get_informant(sid) or store.get_station(sid) or {}
     out = {"user": auth.me_payload(u), "info": info,
            "records": 0, "valid": 0, "invalid": 0, "rate": None, "level": "",
            "college_rank": None, "college_total": 0, "class_rank": None, "class_total": 0,
@@ -1599,6 +1936,8 @@ def _match_teacher_id(name, college=""):
 @app.post("/api/my/feedback")
 def submit_feedback():
     u = g.user
+    if u.get("role") not in ("informant", "station"):
+        return jsonify({"error": "仅信息员或站长可提交评教"}), 403
     d = request.get_json(force=True) or {}
     need = ["course", "teacher", "class_time", "class_place", "content"]
     miss = [k for k in need if not (d.get(k) or "").strip()]
@@ -1607,7 +1946,7 @@ def submit_feedback():
     content = d["content"].strip()
     if len(content) < 15:
         return jsonify({"error": "评价内容过短（至少 15 字），请具体描述课堂情况"}), 400
-    info = store.get_informant(u["username"]) or {}
+    info = store.get_informant(u["username"]) or store.get_station(u["username"]) or {}
     college = info.get("college") or u.get("college") or ""
     submit_time = (d.get("submit_time") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     teacher = d["teacher"].strip()

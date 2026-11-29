@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 
 from docx import Document
 from docx.enum.section import WD_SECTION
@@ -14,6 +15,7 @@ from docx.shared import Cm, Pt, RGBColor
 NAVY = RGBColor(0x1F, 0x4E, 0x79)
 INK = RGBColor(0x26, 0x26, 0x26)
 GREY = RGBColor(0x59, 0x59, 0x59)
+_BOLD = re.compile(r"(\*\*[^*]+\*\*)")
 
 
 def _font(run, size=10.5, bold=False, color=INK, name="微软雅黑"):
@@ -138,11 +140,14 @@ def build_docx(res: dict, ledger: dict | None = None) -> bytes:
         elif line.strip().startswith("|"):
             continue
         else:
-            text = line.strip().replace("**", "")
             p = doc.add_paragraph()
             _spacing(p, 2, 4, 1.6)
             p.paragraph_format.first_line_indent = Cm(0.74)
-            _font(p.add_run(text), 10.5)
+            for seg in _BOLD.split(line.strip()):
+                if not seg:
+                    continue
+                bold = seg.startswith("**") and seg.endswith("**")
+                _font(p.add_run(seg[2:-2] if bold else seg), 10.5, bold)
     flush_table()
 
     bio = io.BytesIO()

@@ -7,20 +7,23 @@ const num = (x, d = 1) => (x == null || Number.isNaN(x)) ? "—" : Number(x).toF
 const int = (x) => (x == null ? "—" : Number(x).toLocaleString("zh-CN"));
 
 const PAGES = {
-  overview: ["概览", "本批次判定结果与主要指标", "admin,supervisor,college"],
+  overview: ["概览", "本批次判定结果与主要指标", "admin,supervisor,college,station"],
   import: ["数据导入", "上传反馈系统导出表", "admin,supervisor"],
-  records: ["判定明细", "逐条结论与判定依据", "admin,supervisor,college"],
-  colleges: ["学院分析", "全校学院对比与排名", "admin,supervisor,college"],
+  records: ["判定明细", "逐条结论与判定依据", "admin,supervisor,college,station"],
+  colleges: ["学院分析", "全校学院对比与排名", "admin,supervisor,college,station"],
   informants: ["信息员考核", "六维赋分与院内排名", "admin,supervisor"],
-  exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college"],
-  export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college"],
+  exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college,station"],
+  export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college,station"],
+  files: ["文件中心", "源文件、台账与报告调阅", "admin,supervisor,college,station"],
+  certs: ["奖状颁发", "优秀信息员荣誉证书打印", "admin,supervisor"],
+  notices: ["公告", "上级发布的通知与工作安排", "admin,supervisor,college,station,informant"],
   chat: ["数据问答", "本期数据与制度口径", "admin,supervisor"],
-  roster: ["名册管理", "教师、信息员、任课关系与班级台账", "admin,supervisor,college"],
+  roster: ["名册管理", "教师、信息员、站长、任课关系与班级台账", "admin,supervisor,college"],
   users: ["账号管理", "账号、角色与初始密码", "admin,supervisor,college"],
   rules: ["规则配置", "判定阈值、比例与分值", "admin,supervisor"],
   settings: ["系统设置", "问答接口、展示与版权说明", "admin"],
-  my: ["我的反馈", "本人履职情况与无效条目", "informant"],
-  submit: ["继续评教", "提交新的随堂评教反馈", "informant"],
+  my: ["我的反馈", "本人履职情况与无效条目", "informant,station"],
+  submit: ["继续评教", "信息员与站长提交随堂评教", "informant,station"],
 };
 
 const S = {
@@ -335,6 +338,9 @@ async function render() {
     if (S.page === "settings") return renderSettings(v);
     if (S.page === "rules") return renderRules(v);
     if (S.page === "chat") return renderChat(v);
+    if (S.page === "notices") return renderNotices(v);
+    if (S.page === "files") return renderFiles(v);
+    if (S.page === "certs") return renderCerts(v);
     if (!S.sum) return renderEmpty(v);
     if (S.page === "overview") return renderOverview(v);
     if (S.page === "records") return renderRecords(v);
@@ -1002,6 +1008,17 @@ async function renderExport(v) {
   </div>
 
   <div class="card mt18">
+    <div class="card-pad row between" style="gap:16px;align-items:center">
+      <div style="min-width:0">
+        <div class="badge plain">源数据</div>
+        <h3 style="margin:10px 0 6px;font-size:16px;color:var(--navy)">逐条源数据导出</h3>
+        <div class="small muted">不经过汇总，按当前统计范围（学院账号仅本院）导出上报原字段：信息员、学院、教师、课程、上课时间、评价原文、提交时间等，便于复核与二次分析。</div>
+      </div>
+      <button class="btn" id="dl-source" style="flex:0 0 auto">下载源数据 .xlsx</button>
+    </div>
+  </div>
+
+  <div class="card mt18">
     <div class="card-h"><h3>报告预览</h3><div class="desc">与 Word、打印内容一致，随台账分实时更新</div></div>
     <div class="card-pad"><div class="md" id="md-preview">加载中…</div></div>
   </div>`;
@@ -1013,6 +1030,7 @@ async function renderExport(v) {
   });
   $("#dl-xlsx").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/export.xlsx?template=${sel.value}`));
   $("#dl-docx").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/report?format=docx`));
+  $("#dl-source").addEventListener("click", () => location.href = scopedUrl(`/api/batches/${S.batch || 0}/export.xlsx?template=source`));
   $("#btn-print").addEventListener("click", () => {
     const w = window.open(scopedUrl(`/api/batches/${S.batch || 0}/report?format=print`), "_blank");
     if (!w) toast("浏览器拦截了弹出窗口，请允许本页面弹出窗口后重试", true);
@@ -1023,6 +1041,10 @@ async function renderExport(v) {
   } catch (e) { $("#md-preview").textContent = "预览失败：" + e.message; }
 }
 
+function mdInline(s) {
+  return esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+}
+
 function mdToHtml(md) {
   const lines = md.split("\n");
   let out = "", inTable = false;
@@ -1030,19 +1052,148 @@ function mdToHtml(md) {
     if (line.startsWith("|")) {
       const cells = line.replace(/\|/g, "\u0001").split("\u0001").slice(1, -1).map(s => s.trim());
       if (cells.every(c => /^[-: ]+$/.test(c))) continue;
-      if (!inTable) { out += "<table><thead><tr>" + cells.map(c => `<th>${esc(c)}</th>`).join("") + "</tr></thead><tbody>"; inTable = true; }
-      else out += "<tr>" + cells.map(c => `<td>${esc(c)}</td>`).join("") + "</tr>";
+      if (!inTable) { out += "<table><thead><tr>" + cells.map(c => `<th>${mdInline(c)}</th>`).join("") + "</tr></thead><tbody>"; inTable = true; }
+      else out += "<tr>" + cells.map(c => `<td>${mdInline(c)}</td>`).join("") + "</tr>";
       continue;
     }
     if (inTable) { out += "</tbody></table>"; inTable = false; }
-    if (line.startsWith("## ")) out += `<h2>${esc(line.slice(3))}</h2>`;
-    else if (line.startsWith("# ")) out += `<h1>${esc(line.slice(2))}</h1>`;
-    else if (line.startsWith("> ")) out += `<blockquote>${esc(line.slice(2))}</blockquote>`;
-    else if (/^\d+\.\s/.test(line)) out += `<p style="margin:6px 0">${esc(line)}</p>`;
-    else if (line.trim()) out += `<p style="margin:8px 0">${esc(line.replace(/\*\*/g, ""))}</p>`;
+    if (line.startsWith("## ")) out += `<h2>${mdInline(line.slice(3))}</h2>`;
+    else if (line.startsWith("# ")) out += `<h1>${mdInline(line.slice(2))}</h1>`;
+    else if (line.startsWith("> ")) out += `<blockquote>${mdInline(line.slice(2))}</blockquote>`;
+    else if (/^\d+\.\s/.test(line)) out += `<p style="margin:6px 0">${mdInline(line)}</p>`;
+    else if (line.trim()) out += `<p style="margin:8px 0">${mdInline(line)}</p>`;
   }
   if (inTable) out += "</tbody></table>";
   return out;
+}
+
+/* ---------------------------------------------------------------- 公告 */
+const AUD_LABEL = { all: "全校", college: "二级学院", informant: "学生信息员", station: "站长" };
+async function renderNotices(v) {
+  const d = await api("/api/notices");
+  const rows = d.rows || [];
+  const role = (S.me || {}).role || "";
+  const audienceOpts = role === "admin" ? ["all", "college", "informant", "station"]
+    : role === "supervisor" ? ["college", "informant", "station", "all"]
+    : ["informant", "station"];
+  const canPost = d.can_post;
+  v.innerHTML = `
+  <div class="card">
+    <div class="card-h"><h3>公告</h3><div class="desc">上级向下级发布；学院只能发给本院信息员与站长</div></div>
+    <div class="card-pad">
+      ${canPost ? `
+      <div class="grid g2">
+        <div class="field"><label>标题 *</label><input class="input" id="n-title" placeholder="如：关于开展本学期第二次随堂评教的通知"></div>
+        <div class="field"><label>发布对象 *</label><select class="input" id="n-aud">${audienceOpts.map(a => `<option value="${a}">${AUD_LABEL[a]}</option>`).join("")}</select></div>
+      </div>
+      <div class="field mt12"><label>正文 *</label><textarea class="input" id="n-body" rows="4" placeholder="写清时间、对象、要求与联系人"></textarea></div>
+      <div class="row mt12"><button class="btn primary" id="n-post">发布公告</button>
+        <span class="small muted">发布后下级账号在「公告」页与登录后首页可见</span></div>` :
+      `<div class="small muted">公告由督导中心、二级学院或系统管理员发布，这里可以查阅与本账号相关的通知。</div>`}
+    </div>
+  </div>
+  <div class="card mt18">
+    <div class="card-h"><h3>公告列表</h3><div class="desc">共 ${rows.length} 条</div></div>
+    <div class="card-pad" id="n-list"></div>
+  </div>`;
+  $("#n-list").innerHTML = rows.length ? rows.map(n => `
+    <div class="notice-item">
+      <div class="row between" style="align-items:flex-start;gap:12px">
+        <div style="min-width:0">
+          <div style="font-weight:600;color:var(--navy);font-size:14.5px">${esc(n.title)}</div>
+          <div class="small muted mt8">${esc(n.from_name || "")}${(() => { const lb = ({admin:"系统管理员",supervisor:"督导中心",college:"二级学院"})[n.from_role] || n.from_role; return (n.from_name && n.from_name === lb) || n.from_role === "college" ? "" : "（" + esc(lb) + "）"; })()} · ${esc(n.created_at)}</div>
+        </div>
+        <div class="row" style="gap:8px;align-items:center">
+          <span class="badge plain">${esc(AUD_LABEL[n.audience] || n.audience)}</span>
+          ${(role === "admin" || role === "supervisor" || (role === "college" && n.from_role === "college" && n.from_college === (S.me.college || ""))) ? `<button class="btn sm danger" data-ndel="${n.id}">删除</button>` : ""}
+        </div>
+      </div>
+      <div class="mt12" style="white-space:pre-wrap;line-height:1.9;font-size:13.5px;color:var(--ink-2)">${esc(n.body)}</div>
+    </div>`).join("") : `<div class="muted" style="text-align:center;padding:28px">暂无公告</div>`;
+
+  const post = $("#n-post");
+  if (post) post.addEventListener("click", async () => {
+    const body = { title: $("#n-title").value.trim(), body: $("#n-body").value.trim(), audience: $("#n-aud").value };
+    if (!body.title || !body.body) return toast("标题与正文都要填", true);
+    try {
+      await api("/api/notices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      toast("公告已发布");
+      await renderNotices(v);
+    } catch (e) { toast(e.message, true); }
+  });
+  $$("[data-ndel]", v).forEach(b => b.addEventListener("click", async () => {
+    if (!confirm("确认删除这条公告？")) return;
+    try { await api(`/api/notices/${b.dataset.ndel}`, { method: "DELETE" }); toast("已删除"); await renderNotices(v); }
+    catch (e) { toast(e.message, true); }
+  }));
+}
+
+/* ---------------------------------------------------------------- 文件中心 */
+async function renderFiles(v) {
+  const batches = S.state.batches || [];
+  v.innerHTML = `
+  <div class="card">
+    <div class="card-h"><h3>文件调阅</h3><div class="desc">每个批次的原始上报文件、源数据与已生成的台账、报告都在这里调阅</div></div>
+    <div class="card-pad small muted">原始上报文件按批次原样保存，可随时下载复核；「源数据」为按当前统计范围与学院权限裁剪后的逐条明细；台账与报告为即时生成，不占存储。</div>
+  </div>
+  <div class="card mt18">
+    <div class="card-h"><h3>按批次调阅</h3><div class="desc">共 ${batches.length} 个批次</div></div>
+    <div class="card-pad" id="f-list"></div>
+  </div>`;
+  $("#f-list").innerHTML = batches.length ? batches.map(b => `
+    <div class="file-row">
+      <div style="min-width:0">
+        <div style="font-weight:600;color:var(--navy)">${esc(b.name || "")}</div>
+        <div class="small muted mt8">${esc(b.term || "—")} · ${int(b.records)} 条 · 有效率 ${pct(b.rate)} · 导入于 ${esc(b.created_at)}</div>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <a class="btn sm" href="/api/batches/${b.id}/source-file">原始源文件</a>
+        <a class="btn sm" href="${scopedUrl(`/api/batches/${b.id}/export.xlsx?template=source`)}">源数据 .xlsx</a>
+        <a class="btn sm" href="${scopedUrl(`/api/batches/${b.id}/export.xlsx?template=full`)}">分析台账 .xlsx</a>
+        <a class="btn sm" href="${scopedUrl(`/api/batches/${b.id}/report?format=docx`)}">分析报告 .docx</a>
+        <a class="btn sm ghost" href="${scopedUrl(`/api/batches/${b.id}/report?format=print`)}" target="_blank">打印预览</a>
+      </div>
+    </div>`).join("") : `<div class="muted" style="text-align:center;padding:28px">还没有批次，先导入数据</div>`;
+}
+
+/* ---------------------------------------------------------------- 优秀信息员奖状 */
+async function renderCerts(v) {
+  if (!S.batch) return renderEmpty(v);
+  const g = (S.sum && S.sum.informants) || [];
+  const best = g.filter(r => r.level === "优秀").slice().sort((a, b) => (b.score || 0) - (a.score || 0));
+  const term = (S.sum && (S.sum.metrics.term || "")) || "";
+  v.innerHTML = `
+  <div class="card">
+    <div class="card-h"><h3>优秀学生信息员荣誉证书</h3><div class="desc">A4 横向、一人一页，打开即调起打印</div></div>
+    <div class="card-pad">
+      <div class="scope-note" style="margin-bottom:14px">当前批次：<b>${esc(term || "—")}</b>，优秀名额 ${int((S.sum.metrics||{}).quota_sum)} 名，实际评为优秀 ${best.length} 人。</div>
+      ${best.length ? `
+      <div class="row between" style="margin-bottom:8px">
+        <label class="check"><input type="checkbox" id="c-all" checked> 全选</label>
+        <span class="small muted">不勾选则打印全部优秀人员</span>
+      </div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th style="width:44px" class="center">选择</th><th>姓名</th><th>学号</th><th>学院</th><th class="num">综合得分</th></tr></thead>
+        <tbody>${best.map(r => `<tr>
+          <td class="center"><input type="checkbox" class="c-pick" data-sid="${esc(r.sid)}" checked></td>
+          <td class="cell-strong">${esc(r.name)}</td><td class="small">${esc(r.sid)}</td>
+          <td class="small">${esc(r.college)}</td><td class="num">${num(r.score)}</td></tr>`).join("")}</tbody>
+      </table></div>
+      <div class="row mt18"><button class="btn primary" id="c-print">生成并打印奖状</button>
+        <span class="small muted">默认 A4 横向，一人一页；可在打印对话框里选择打印机与份数</span></div>`
+      : `<div class="muted" style="padding:20px 0">当前范围内没有评为优秀的信息员，请先在「信息员考核」核对名额与得分。</div>`}
+    </div>
+  </div>`;
+  const all = $("#c-all");
+  if (all) all.addEventListener("change", () => $$(".c-pick", v).forEach(x => x.checked = all.checked));
+  const btn = $("#c-print");
+  if (btn) btn.addEventListener("click", () => {
+    const sids = $$(".c-pick", v).filter(x => x.checked).map(x => x.dataset.sid);
+    const q = scopeQuery();
+    const url = `/api/certificates?batch=${S.batch || 0}${sids.length ? "&sids=" + encodeURIComponent(sids.join(",")) : ""}${q ? "&" + q.slice(1) : ""}`;
+    const w = window.open(url, "_blank");
+    if (!w) toast("浏览器拦截了弹出窗口，请允许后重试", true);
+  });
 }
 
 /* ---------------------------------------------------------------- 问答 */
@@ -1714,6 +1865,7 @@ function timeCandidates(history) {
 }
 
 async function renderSubmit(v) {
+  const isStation = (S.me || {}).role === "station";
   const rec = await api("/api/my/records?size=200");
   const rows = (rec.rows || []).slice(0, 100);
   const opt = await api("/api/my/options");
@@ -1725,7 +1877,7 @@ async function renderSubmit(v) {
   v.innerHTML = `
   <div class="grid g2">
     <div class="card">
-      <div class="card-h"><h3>提交随堂评教</h3><div class="desc">下拉可选，找不到就直接输入；提交后不可修改</div></div>
+      <div class="card-h"><h3>${isStation ? "站长报送评教" : "提交随堂评教"}</h3><div class="desc">下拉可选，找不到就直接输入；提交后不可修改</div></div>
       <div class="card-pad">
         <div class="grid g2">
           <div class="field"><label>课程名称 *</label>${comboMarkup("f-course", "输入或选择课程，如 导游业务")}</div>
@@ -1740,7 +1892,7 @@ async function renderSubmit(v) {
           <textarea class="input" id="f-content" rows="7" placeholder="请写清本节课的教学内容、讲解方式、课堂组织与您的收获，不少于 15 字。"></textarea></div>
         <div class="row mt18"><button class="btn primary" id="f-submit">提交反馈</button>
           <span class="small muted">提交后进入待归集队列，由督导中心归集判定</span></div>
-        <div class="hint mt12">本平台只接收信息员本人提交；已提交内容不能修改，如确需更正请联系督导中心。</div>
+        <div class="hint mt12">本平台只接收本人提交；站长报送的记录归入所属二级学院统计，由督导中心统一归集判定；已提交内容不能修改，如确需更正请联系督导中心。</div>
       </div>
     </div>
     <div class="card">
@@ -2010,6 +2162,7 @@ async function renderUsers(v) {
 const ROSTER_HINT = {
   teachers: "工号唯一，用于教师归属校验；导入与手工新增可并存",
   informants: "学号唯一，默认账号=学号；可在此改学院、班级、状态",
+  stations: "工号唯一，默认账号=工号；站长可查看本院数据、向督导中心报送评教",
   teaching: "教师—课程—班级—学期，用于课程归属分析（可选）",
   classes: "用于按实核算班级数（可选），信息员可留空",
   pending: "学生在页面提交后先进入待归集，归集后生成批次",
@@ -2027,6 +2180,13 @@ const ROSTER_FORMS = {
     fields: [["sid", "学号", { ro: true, req: true }], ["name", "姓名", { req: true }],
       ["college", "学院", {}], ["class_name", "班级", {}],
       ["status", "状态", { type: "select", opts: ["在册", "休学", "退出", "毕业"] }],
+      ["phone", "手机", {}], ["note", "备注", { wide: true }]],
+  },
+  stations: {
+    url: "/api/stations", key: "tid", title: "站长", tip: "站长属个人账号，账号＝工号，首次登录须改密；一个学院一般设一名，可查看本院数据并报送评教。",
+    fields: [["tid", "工号", { ro: true, req: true }], ["name", "姓名", { req: true }],
+      ["college", "学院", {}],
+      ["status", "状态", { type: "select", opts: ["在册", "调离", "退休"] }],
       ["phone", "手机", {}], ["note", "备注", { wide: true }]],
   },
   teaching: {
@@ -2107,8 +2267,10 @@ async function renderRoster(v) {
     api("/api/roster/overview"),
     me === "admin" ? api("/api/teachers") : Promise.resolve({ rows: [] }),
   ]);
-  const allTabs = [["teachers", "教师名册"], ["informants", "学生信息员"], ["teaching", "任课关系"], ["classes", "班级台账"], ["pending", "待归集提交"]];
-  const tabs = me === "admin" ? allTabs : [["informants", "学生信息员"]];
+  const allTabs = [["teachers", "教师名册"], ["informants", "学生信息员"], ["stations", "站长"], ["teaching", "任课关系"], ["classes", "班级台账"], ["pending", "待归集提交"]];
+  const tabs = me === "admin" ? allTabs
+    : me === "supervisor" ? [["informants", "学生信息员"], ["stations", "站长"]]
+    : [["informants", "学生信息员"], ["stations", "站长"]];
   const tab = (tabs.find(([k]) => k === (S.roster.tab || "")) || tabs[0])[0];
   S.roster.tab = tab;
   const fcol = [...new Set(((tch.rows || []).concat((S.sum && S.sum.colleges) || [])).map(r => r.college).filter(Boolean))].sort();
@@ -2119,10 +2281,13 @@ async function renderRoster(v) {
     <div class="roster-card"><h4>本学院信息员名册</h4><div class="n">${int(ov.informants)}</div>
       <div class="d">${ov.informants_without_account ? `其中 ${ov.informants_without_account} 人还没有账号` : "已全部生成账号"}</div></div>
     <div class="roster-card"><h4>本学院教师名册</h4><div class="n">${int(ov.teachers)}</div><div class="d">本院任课教师（用于报表归属）</div></div>
+    <div class="roster-card"><h4>本学院站长</h4><div class="n">${int(ov.stations)}</div><div class="d">可查看本院数据、向督导中心报送评教</div></div>
     <div class="roster-card"><h4>维护权限</h4><div class="d" style="margin-top:8px">可新增、编辑本学院信息员，可为其重置密码；删除信息员需督导中心或系统管理员操作。</div></div>` : `
     <div class="roster-card"><h4>教师名册</h4><div class="n">${int(ov.teachers)}</div><div class="d">工号、姓名、学院、职称</div></div>
     <div class="roster-card"><h4>学生信息员名册</h4><div class="n">${int(ov.informants)}</div>
       <div class="d">${ov.informants_without_account ? `其中 ${ov.informants_without_account} 人还没有账号` : "已全部生成账号"}</div></div>
+    <div class="roster-card"><h4>站长</h4><div class="n">${int(ov.stations)}</div>
+      <div class="d">一人一院，账号＝工号；可查本院数据并报送评教</div></div>
     <div class="roster-card"><h4>任课关系（可选）</h4><div class="n">${int(ov.teaching)}</div><div class="d">教师—课程—班级对应</div></div>
     <div class="roster-card"><h4>班级台账（可选）</h4><div class="n">${int(ov.classes)}</div>
       <div class="d">${ov.pending_feedback ? `另有 ${ov.pending_feedback} 条页面提交待归集` : "页面提交已全部归集"}</div></div>`}
@@ -2138,9 +2303,10 @@ async function renderRoster(v) {
         <li>任课关系、班级台账（可选）用于课程归属分析与按实核算班级数，可后续补。</li>
       </ol>` : ""}
       <div class="row" style="flex-wrap:wrap;gap:10px;${isCollege ? "" : "margin-top:12px"}">
-        ${me !== "admin" ? `<a class="btn sm" href="/api/informants/template.xlsx">信息员模板</a><button class="btn sm" data-imp="informants">导入${isCollege ? "本学院" : ""}信息员</button>${isCollege ? "" : `<button class="btn sm primary" id="gen-accounts">按名册生成账号</button>`}` : `
+        ${me !== "admin" ? `<a class="btn sm" href="/api/informants/template.xlsx">信息员模板</a><button class="btn sm" data-imp="informants">导入${isCollege ? "本学院" : ""}信息员</button><a class="btn sm" href="/api/stations/template.xlsx">站长模板</a><button class="btn sm" data-imp="stations">导入${isCollege ? "本学院" : ""}站长</button>${isCollege ? "" : `<button class="btn sm primary" id="gen-accounts">按名册生成账号</button>`}` : `
         <a class="btn sm" href="/api/teachers/template.xlsx">教师模板</a><button class="btn sm" data-imp="teachers">导入教师</button>
         <a class="btn sm" href="/api/informants/template.xlsx">信息员模板</a><button class="btn sm" data-imp="informants">导入信息员</button>
+        <a class="btn sm" href="/api/stations/template.xlsx">站长模板</a><button class="btn sm" data-imp="stations">导入站长</button>
         <a class="btn sm" href="/api/teaching/template.xlsx">任课关系模板</a><button class="btn sm" data-imp="teaching">导入任课关系</button>
         <a class="btn sm" href="/api/classes/template.xlsx">班级台账模板</a><button class="btn sm" data-imp="classes">导入班级台账</button>
         <button class="btn sm primary" id="gen-accounts">按信息员名册生成账号</button>`}
@@ -2156,7 +2322,8 @@ async function renderRoster(v) {
   <input type="file" id="r-file" accept=".xlsx,.xls" hidden>`;
 
   const statusOpts = t => t === "teachers" ? ["在岗", "调离", "退休", "外聘"]
-    : t === "informants" ? ["在册", "休学", "退出", "毕业"] : [];
+    : t === "informants" ? ["在册", "休学", "退出", "毕业"]
+    : t === "stations" ? ["在册", "调离", "退休"] : [];
 
   const loadTab = async (t) => {
     S.roster.tab = t;
@@ -2166,7 +2333,7 @@ async function renderRoster(v) {
     const opts = statusOpts(t);
     const bar = `<div class="card-pad" style="border-bottom:1px solid var(--line-soft)">
         <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
-          <input class="input" id="r-q" style="max-width:230px" placeholder="${t === "teachers" ? "搜索工号 / 姓名" : t === "informants" ? "搜索学号 / 姓名 / 班级" : "搜索"}">
+          <input class="input" id="r-q" style="max-width:230px" placeholder="${t === "teachers" ? "搜索工号 / 姓名" : t === "informants" ? "搜索学号 / 姓名 / 班级" : t === "stations" ? "搜索工号 / 姓名 / 学院" : "搜索"}">
           ${(hideCol || isCollege) ? "" : `<select class="input" id="r-f-college" style="max-width:190px"><option value="">全部学院</option>${fcol.map(c => `<option>${esc(c)}</option>`).join("")}</select>`}
           ${opts.length ? `<select class="input" id="r-f-status" style="max-width:130px"><option value="">全部状态</option>${opts.map(o => `<option>${esc(o)}</option>`).join("")}</select>` : ""}
           <button class="btn sm ghost" id="r-f-clear">清空筛选</button>
@@ -2210,6 +2377,16 @@ async function renderRoster(v) {
         const qe = $("#r-q"); if (qe) qe.addEventListener("input", doPaint);
         ["r-f-college", "r-f-status"].forEach(id => { const el = $("#" + id); if (el) el.addEventListener("change", doPaint); });
         const cl = $("#r-f-clear"); if (cl) cl.addEventListener("click", () => { $("#r-q").value = ""; $("#r-f-college").value = ""; $("#r-f-status").value = ""; doPaint(); });
+      } else if (t === "stations") {
+        const d = await api("/api/stations");
+        const data = d.rows || [];
+        box.innerHTML = bar + tbl("<th>工号</th><th>姓名</th><th>学院</th><th class='center'>状态</th><th>手机</th><th class='center' style='width:230px'>操作</th>", "roster-body", "");
+        const draw = (arr) => arr.map(r => `<tr><td class="cell-strong">${esc(r.tid)}</td><td>${esc(r.name)}</td><td class="small">${esc(r.college)}</td><td class="center small">${esc(r.status)}</td><td class="small muted">${esc(r.phone || "—")}</td><td class="center nowrap"><button class="btn sm" data-edit="stations" data-key="${esc(r.tid)}">编辑</button> <button class="btn sm" data-spw="${esc(r.tid)}" data-name="${esc(r.name)}">重置密码</button>${isCollege ? "" : ` <button class="btn sm danger" data-del="stations" data-key="${esc(r.tid)}">删除</button>`}</td></tr>`).join("");
+        const doPaint = () => paint(data, (r, q, c, s) => (!q || (r.tid + r.name + (r.college || "")).toLowerCase().includes(q)) && (!c || r.college === c) && (!s || r.status === s), draw, "没有匹配的站长", 6);
+        doPaint();
+        const qe = $("#r-q"); if (qe) qe.addEventListener("input", doPaint);
+        ["r-f-college", "r-f-status"].forEach(id => { const el = $("#" + id); if (el) el.addEventListener("change", doPaint); });
+        const cl = $("#r-f-clear"); if (cl) cl.addEventListener("click", () => { $("#r-q").value = ""; if ($("#r-f-college")) $("#r-f-college").value = ""; if ($("#r-f-status")) $("#r-f-status").value = ""; doPaint(); });
       } else if (t === "teaching") {
         const d = await api("/api/teaching");
         const data = d.rows || [];
@@ -2251,7 +2428,8 @@ async function renderRoster(v) {
     } catch (e) { box.innerHTML = `<div class="card-pad muted">加载失败：${esc(e.message)}</div>`; }
   };
 
-  const listUrl = { teachers: "/api/teachers", informants: "/api/informants", teaching: "/api/teaching", classes: "/api/classes" };
+  const listUrl = { teachers: "/api/teachers", informants: "/api/informants", stations: "/api/stations",
+    teaching: "/api/teaching", classes: "/api/classes" };
   const findRow = async (tabKey, key) => {
     const d = await api(listUrl[tabKey]);
     const kk = ROSTER_FORMS[tabKey].key;
@@ -2260,6 +2438,15 @@ async function renderRoster(v) {
   if (!v.dataset.rosterBound) {
     v.dataset.rosterBound = "1";
     v.addEventListener("click", async (e) => {
+      const sp = e.target.closest("[data-spw]");
+      if (sp) {
+        if (!confirm(`将站长「${sp.dataset.name || sp.dataset.spw}」的登录密码重置为工号 ${sp.dataset.spw}？`)) return;
+        try {
+          const r = await api(`/api/stations/${encodeURIComponent(sp.dataset.spw)}/reset-password`, { method: "POST" });
+          toast(r.account_created ? `已开通账号，初始密码 ${r.password}` : `密码已重置为 ${r.password}，首次登录需改密`);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
       const rp = e.target.closest("[data-rpw]");
       if (rp) {
         if (!confirm(`将「${rp.dataset.name || rp.dataset.rpw}」的登录密码重置为学号 ${rp.dataset.rpw}？`)) return;

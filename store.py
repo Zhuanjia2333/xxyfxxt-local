@@ -56,6 +56,13 @@ def init_db():
         CREATE TABLE IF NOT EXISTS informants(
             sid TEXT PRIMARY KEY, name TEXT, college TEXT, class_name TEXT,
             status TEXT DEFAULT '在册', phone TEXT DEFAULT '', note TEXT DEFAULT '', updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS stations(
+            tid TEXT PRIMARY KEY, name TEXT, college TEXT,
+            status TEXT DEFAULT '在册', phone TEXT DEFAULT '', note TEXT DEFAULT '', updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS notices(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT, body TEXT, from_role TEXT, from_name TEXT, from_college TEXT,
+            audience TEXT, created_at TEXT);
         CREATE TABLE IF NOT EXISTS teaching(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             tid TEXT, teacher TEXT, course TEXT, class_name TEXT, term TEXT,
@@ -285,6 +292,55 @@ def upsert_informant(sid, name, college, class_name="", status="在册", phone="
 def delete_informant(sid):
     with conn() as c:
         return c.execute("DELETE FROM informants WHERE sid=?", (sid,)).rowcount
+
+
+# ---------------------------------------------------------------- 站长
+def list_stations():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM stations ORDER BY college,tid").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_station(tid):
+    with conn() as c:
+        r = c.execute("SELECT * FROM stations WHERE tid=?", (tid,)).fetchone()
+    return dict(r) if r else None
+
+
+def upsert_station(tid, name, college, status="在册", phone="", note=""):
+    with conn() as c:
+        c.execute("INSERT INTO stations(tid,name,college,status,phone,note,updated_at)"
+                  " VALUES(?,?,?,?,?,?,?)"
+                  " ON CONFLICT(tid) DO UPDATE SET name=excluded.name, college=excluded.college,"
+                  " status=excluded.status, phone=excluded.phone, note=excluded.note,"
+                  " updated_at=excluded.updated_at",
+                  (tid, name, college, status, phone, note, time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def delete_station(tid):
+    with conn() as c:
+        return c.execute("DELETE FROM stations WHERE tid=?", (tid,)).rowcount
+
+
+# ---------------------------------------------------------------- 公告
+def add_notice(title, body, from_role, from_name, from_college, audience):
+    with conn() as c:
+        cur = c.execute("INSERT INTO notices(title,body,from_role,from_name,from_college,audience,created_at)"
+                        " VALUES(?,?,?,?,?,?,?)",
+                        (title, body, from_role, from_name, from_college, audience,
+                         time.strftime("%Y-%m-%d %H:%M:%S")))
+        return cur.lastrowid
+
+
+def list_notices(limit=200):
+    with conn() as c:
+        rows = c.execute("SELECT * FROM notices ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_notice(nid):
+    with conn() as c:
+        return c.execute("DELETE FROM notices WHERE id=?", (nid,)).rowcount
 
 
 def list_teaching():
