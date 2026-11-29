@@ -14,7 +14,7 @@ const PAGES = {
   informants: ["信息员考核", "六维赋分与院内排名", "admin,supervisor"],
   exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college,station"],
   export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college,station"],
-  files: ["执行规则", "本期判定与考核口径", "admin,supervisor,college,station"],
+  files: ["制度文件", "现行评定与考核依据", "admin,supervisor,college,station"],
   certs: ["奖状颁发", "优秀信息员荣誉证书打印", "admin,supervisor"],
   notices: ["公告", "上级发布的通知与工作安排", "admin,supervisor,college,station,informant"],
   chat: ["数据问答", "本期数据与制度口径", "admin,supervisor"],
@@ -1171,7 +1171,7 @@ async function renderNotices(v) {
   }));
 }
 
-/* ---------------------------------------------------------------- 执行规则 */
+/* ---------------------------------------------------------------- 制度文件 */
 const RULE_LABELS = {
   judge: { min_chars: "有效字数下限", min_cats: "教学要素维度下限", dup_invalid: "整段相同判无效次数",
     min_score: "质量分下限", role_invalid: "教师口吻判无效" },
@@ -1192,68 +1192,63 @@ function kvTable(obj, labels, extra = "") {
 }
 
 async function renderFiles(v) {
-  const d = await api("/api/rules");
-  const r = d.rules || {};
-  const j = r.judge || {}, q = r.quality || {}, iw = r.informant || {}, cw = r.college || {};
-  const gw = q.weights || {}, iww = iw.weights || {}, cww = cw.weights || {};
-  const grade = q.grade || {}, igr = { 优秀: iw.excellent || {}, 良好: iw.good, 合格: iw.pass };
+  const d = await api("/api/docs");
+  const rows = d.rows || [];
+  const can = d.can_upload;
+  const badge = s => (s === "正式" ? "good" : (s === "送审稿" ? "plain" : "info"));
   v.innerHTML = `
   <div class="card">
-    <div class="card-h"><h3>本期执行规则</h3><div class="desc">系统实际使用的判定与考核口径，随规则配置实时生效</div></div>
-    <div class="card-pad small muted" style="line-height:1.9">
-      下列参数为本期批次判定、信息员评定、学院考核的实际执行值。督导中心与系统管理员可在「规则配置」调整，调整后重新计算即按新口径执行；学院与站长可在此核对口径是否一致。
-    </div>
-  </div>
-
-  <div class="grid g2 mt18">
-    <div class="card">
-      <div class="card-h"><h3>一、有效 / 无效判定</h3><div class="desc">任一硬性条件不满足即判无效</div></div>
-      <div class="card-pad">
-        ${kvTable({ "有效字数下限": j.min_chars + " 字", "教学要素维度下限": j.min_cats + " 类",
-          "整段相同判无效": "≥" + j.dup_invalid + " 次", "质量分下限": j.min_score + " 分",
-          "教师口吻直接判无效": j.role_invalid ? "是" : "否" }, {})}
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-h"><h3>二、单条反馈质量分</h3><div class="desc">五项加权，满分 100</div></div>
-      <div class="card-pad">
-        ${kvTable(gw, RULE_LABELS.quality)}
-        <div class="small muted mt12">等级线：A—优质 ≥ ${grade.A ?? "—"} 分；B—合格 ≥ ${grade.B ?? "—"} 分；C—基本合格 ≥ ${grade.C ?? "—"} 分；低于 C 判无效。</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="grid g2 mt18">
-    <div class="card">
-      <div class="card-h"><h3>三、学生信息员考核</h3><div class="desc">六维加权，满分 100</div></div>
-      <div class="card-pad">
-        ${kvTable(iww, RULE_LABELS.informant)}
-        <div class="small muted mt12">评优门槛：综合得分 ≥ ${(iw.excellent || {}).score ?? "—"} 分、有效率 ≥ ${(iw.excellent || {}).rate ?? "—"}%、有效条数 ≥ ${(iw.excellent || {}).valid ?? "—"} 条；良好 ≥ ${iw.good ?? "—"} 分、合格 ≥ ${iw.pass ?? "—"} 分。优秀名额按在册信息员 ${((iw.quota_rate || 0) * 100).toFixed(0)}% 测算。</div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-h"><h3>四、二级学院考核</h3><div class="desc">可核验项＋暂缓项＋台账＋加分</div></div>
-      <div class="card-pad">
-        ${kvTable(cww, RULE_LABELS.college)}
-        <div class="small muted mt12">
-          目标值：${Object.entries(cw.targets || {}).map(([k, v]) => `${COLLEGE_TARGET_LABELS[k] || k} ${typeof v === "number" && v < 1 ? (v * 100).toFixed(0) + "%" : v}`).join("；")}。<br>
-          暂缓项：设备条件 ${(cw.suspended || {}).equip ?? "—"} 分、回复功能 ${(cw.suspended || {}).reply ?? "—"} 分；台账 ${(cw.ledger || {}).roster ?? 0}+${(cw.ledger || {}).training ?? 0}+${(cw.ledger || {}).closing ?? 0}+${(cw.ledger || {}).apply ?? 0} 分；加分上限 ${cw.bonus ?? "—"} 分。<br>
-          等次线：优秀 ≥ ${(cw.grade || {}).excellent ?? "—"}、良好 ≥ ${(cw.grade || {}).good ?? "—"}、合格 ≥ ${(cw.grade || {}).pass ?? "—"}、基本合格 ≥ ${(cw.grade || {}).basic ?? "—"}。
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="card mt18">
-    <div class="card-h"><h3>五、报表与输出口径</h3><div class="desc">导出与打印均按下列模板生成</div></div>
+    <div class="card-h"><h3>制度文件</h3><div class="desc">现行评定与考核依据</div></div>
     <div class="card-pad">
-      <div class="file-row"><div><div class="nm">完整分析台账</div><div class="ds">逐条判定、质量分、无效原因，用于复核与归档</div></div><span class="badge plain">完整版</span></div>
-      <div class="file-row"><div><div class="nm">简要汇总表</div><div class="ds">总体指标、学院对比、主要无效原因，用于汇报</div></div><span class="badge plain">简版</span></div>
-      <div class="file-row"><div><div class="nm">信息员履职表</div><div class="ds">六维得分、等级、排名，用于评优与约谈</div></div><span class="badge plain">信息员口径</span></div>
-      <div class="file-row"><div><div class="nm">明细核查表</div><div class="ds">逐条原文与判定依据，用于申诉核查</div></div><span class="badge plain">明细口径</span></div>
-      <div class="small muted mt12">分析报告按 Word 输出，可直接编辑；打印走浏览器打印对话框，可选打印机与份数。</div>
+      <div class="doc-list">
+        ${rows.map(x => `
+        <div class="doc-item">
+          <div class="doc-main">
+            <div class="doc-title">${esc(x.title)}</div>
+            <div class="doc-sum">${esc(x.summary || "")}</div>
+            <div class="doc-meta">
+              <span class="badge ${badge(x.status)}">${esc(x.status)}</span>
+              ${x.doc_no ? `<span>${esc(x.doc_no)}</span>` : ""}
+              ${x.issued_at ? `<span>${esc(x.issued_at)} 施行</span>` : ""}
+              ${x.updated_at ? `<span>更新于 ${esc(x.updated_at.slice(0, 10))}</span>` : ""}
+            </div>
+          </div>
+          <div class="doc-act">
+            ${x.has_file ? `<a class="btn sm" href="${x.url}"${x.is_pdf ? ' target="_blank" rel="noopener"' : ""}>${x.is_pdf ? "在线查看" : "下载"}</a>` : `<span class="small muted">待上传</span>`}
+            ${x.has_file && x.is_pdf ? `<a class="btn sm" href="${x.url}?dl=1">下载</a>` : ""}
+            ${can ? `<button class="btn sm" data-up="${x.key}">上传正式版</button>` : ""}
+          </div>
+        </div>`).join("")}
+      </div>
     </div>
-  </div>`;
+  </div>
+  <input type="file" id="doc-file" accept=".pdf,.docx,.doc" style="display:none">`;
+
+  if (can) {
+    const inp = $("#doc-file");
+    let pendingKey = "";
+    $$("[data-up]", v).forEach(b => b.addEventListener("click", () => {
+      pendingKey = b.dataset.up; inp.value = ""; inp.click();
+    }));
+    inp.addEventListener("change", async () => {
+      const f = inp.files[0];
+      if (!f) return;
+      const docNo = prompt("文号（可留空）", "");
+      if (docNo === null) return;
+      const issued = prompt("施行日期，如 2026-12-01（可留空）", "");
+      if (issued === null) return;
+      const fd = new FormData();
+      fd.append("file", f);
+      fd.append("status", "正式");
+      fd.append("doc_no", docNo);
+      fd.append("issued_at", issued);
+      try {
+        await api(`/api/docs/${pendingKey}/upload`, { method: "POST", body: fd });
+        toast("正式版已上传");
+        renderFiles(v);
+      } catch (e) { toast(e.message, true); }
+    });
+  }
 }
 
 /* ---------------------------------------------------------------- 优秀信息员奖状 */

@@ -13,9 +13,10 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
 UPLOADS = os.path.join(DATA, "uploads")
 CACHE = os.path.join(DATA, "cache")
+DOCS = os.path.join(DATA, "docs")
 DB = os.path.join(DATA, "app.db")
 
-for _d in (DATA, UPLOADS, CACHE):
+for _d in (DATA, UPLOADS, CACHE, DOCS):
     os.makedirs(_d, exist_ok=True)
 
 
@@ -64,6 +65,12 @@ def init_db():
             title TEXT, body TEXT, from_role TEXT, from_name TEXT, from_college TEXT,
             audience TEXT, created_at TEXT,
             urgent INTEGER DEFAULT 0, target_college TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS docs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key TEXT UNIQUE, title TEXT, summary TEXT,
+            status TEXT DEFAULT '试行', doc_no TEXT DEFAULT '', issued_at TEXT DEFAULT '',
+            file_name TEXT DEFAULT '', file_path TEXT DEFAULT '',
+            sort INTEGER DEFAULT 0, updated_at TEXT DEFAULT '', updated_by TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS teaching(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             tid TEXT, teacher TEXT, course TEXT, class_name TEXT, term TEXT,
@@ -94,6 +101,23 @@ def init_db():
                   " AND from_role='college' AND from_college IS NOT NULL AND from_college<>''")
         # 老库角色迁移：原“操作员(operator)”并入督导中心
         c.execute("UPDATE users SET role='supervisor' WHERE role='operator'")
+        # 制度文件预置（已有则不动）
+        seeds = [
+            ("judge", "学生信息员随堂评教反馈有效性判定办法（试行）",
+             "明确反馈有效性判定条件、质量分构成与无效认定情形。", 1),
+            ("award", "优秀学生信息员评定办法（试行）",
+             "规定优秀信息员的评选条件、名额测算与表彰程序。", 2),
+            ("college", "二级学院学生信息员管理考核标准（试行）",
+             "规定学院信息员队伍管理、台账建设与考核等次。", 3),
+        ]
+        for key, title, summary, sort in seeds:
+            if c.execute("SELECT 1 FROM docs WHERE key=?", (key,)).fetchone():
+                continue
+            path = os.path.join(DOCS, key + ".docx")
+            c.execute("INSERT INTO docs(key,title,summary,status,doc_no,issued_at,file_name,file_path,sort,updated_at,updated_by)"
+                      " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (key, title, summary, "试行", "", "", title + ".docx",
+                       path if os.path.exists(path) else "", sort, "", ""))
 
 
 def add_batch(name, term, source_name, stored_path, config, metrics):
@@ -352,6 +376,27 @@ def list_notices(limit=200):
 def delete_notice(nid):
     with conn() as c:
         return c.execute("DELETE FROM notices WHERE id=?", (nid,)).rowcount
+
+
+# ---------------------------------------------------------------- 制度文件
+def list_docs():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM docs ORDER BY sort, id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_doc(key):
+    with conn() as c:
+        r = c.execute("SELECT * FROM docs WHERE key=?", (key,)).fetchone()
+    return dict(r) if r else None
+
+
+def update_doc_file(key, file_name, file_path, status, doc_no, issued_at, who):
+    with conn() as c:
+        c.execute("UPDATE docs SET file_name=?, file_path=?, status=?, doc_no=?, issued_at=?,"
+                  " updated_at=?, updated_by=? WHERE key=?",
+                  (file_name, file_path, status, doc_no, issued_at,
+                   time.strftime("%Y-%m-%d %H:%M:%S"), who, key))
 
 
 def list_teaching():

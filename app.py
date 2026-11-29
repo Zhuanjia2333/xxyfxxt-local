@@ -1409,6 +1409,58 @@ def remove_notice(nid):
     return jsonify({"ok": True})
 
 
+# ------------------------------------------------------------------ 制度文件
+@app.get("/api/docs")
+def api_docs():
+    rows = store.list_docs()
+    out = []
+    for r in rows:
+        path = r.get("file_path") or ""
+        has = bool(path) and os.path.exists(path)
+        ext = os.path.splitext(r.get("file_name") or path)[1].lower()
+        out.append({"key": r["key"], "title": r["title"], "summary": r["summary"],
+                    "status": r["status"], "doc_no": r["doc_no"], "issued_at": r["issued_at"],
+                    "file_name": r["file_name"], "has_file": has,
+                    "is_pdf": ext == ".pdf",
+                    "url": f"/api/docs/{r['key']}/file" if has else "",
+                    "updated_at": r["updated_at"], "updated_by": r["updated_by"]})
+    return jsonify({"rows": out, "can_upload": g.user["role"] in ("admin", "supervisor")})
+
+
+@app.post("/api/docs/<key>/upload")
+def api_docs_upload(key):
+    if g.user["role"] not in ("admin", "supervisor"):
+        return jsonify({"error": "仅督导中心与系统管理员可上传"}), 403
+    doc = store.get_doc(key)
+    if not doc:
+        return jsonify({"error": "文件不存在"}), 404
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "请选择文件"}), 400
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in (".pdf", ".docx", ".doc"):
+        return jsonify({"error": "只支持 PDF 或 Word"}), 400
+    path = os.path.join(store.DOCS, key + ext)
+    f.save(path)
+    status = (request.form.get("status") or doc["status"] or "试行").strip()
+    doc_no = (request.form.get("doc_no") or "").strip()
+    issued_at = (request.form.get("issued_at") or "").strip()
+    store.update_doc_file(key, f.filename, path, status, doc_no, issued_at,
+                          g.user.get("name") or g.user.get("username") or "")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/docs/<key>/file")
+def api_docs_file(key):
+    doc = store.get_doc(key)
+    path = (doc or {}).get("file_path") or ""
+    if not path or not os.path.exists(path):
+        return jsonify({"error": "文件尚未上传"}), 404
+    inline = path.lower().endswith(".pdf") and request.args.get("dl") != "1"
+    return send_file(path, as_attachment=not inline,
+                     download_name=doc.get("file_name") or os.path.basename(path))
+
+
 # ------------------------------------------------------------------ 优秀信息员奖状
 CERT_STYLE_KEYS = ("title", "subtitle", "issuer", "accent", "frame", "title_size", "body_size",
                    "border", "seal_text", "show_seal", "show_score", "date_text")
