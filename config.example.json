@@ -1,0 +1,180 @@
+{
+  "ai": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "",
+    "model": "gpt-4o-mini",
+    "temperature": 0.2,
+    "timeout": 60
+  },
+  "rules": {
+    "judge": {
+      "min_chars": 15,
+      "min_cats": 1,
+      "dup_invalid": 3,
+      "min_score": 45,
+      "role_invalid": true
+    },
+    "quality": {
+      "weights": {
+        "len": 20,
+        "cat": 30,
+        "spec": 25,
+        "orig": 15,
+        "norm": 10
+      },
+      "len_brackets": [
+        [
+          8,
+          0
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          25,
+          11
+        ],
+        [
+          40,
+          16
+        ],
+        [
+          60,
+          19
+        ],
+        [
+          10000,
+          20
+        ]
+      ],
+      "cat_points": [
+        0,
+        7,
+        15,
+        23,
+        29,
+        30
+      ],
+      "grade": {
+        "A": 85,
+        "B": 70,
+        "C": 45
+      },
+      "spec_points": {
+        "course": 10,
+        "detail": 7,
+        "concrete": 4,
+        "long": 4
+      },
+      "orig": {
+        "dup_soft": 6,
+        "tpl_high": 3,
+        "tpl_mid": 7,
+        "tpl_high_ratio": 0.8,
+        "tpl_mid_ratio": 0.6,
+        "self_dup_penalty": 4
+      },
+      "norm": {
+        "trunc_penalty": 3,
+        "long_text": 60,
+        "tpl_high_min_len": 20
+      }
+    },
+    "informant": {
+      "weights": {
+        "coverage": 20,
+        "rate": 28,
+        "quality": 24,
+        "orig": 16,
+        "constr": 8,
+        "norm": 4
+      },
+      "coverage_points": {
+        "valid": [
+          1,
+          3,
+          5,
+          7,
+          9,
+          10
+        ],
+        "course": [
+          1,
+          2,
+          4,
+          5,
+          6
+        ],
+        "week": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "excellent": {
+        "score": 85,
+        "rate": 85,
+        "valid": 10
+      },
+      "good": 75,
+      "pass": 60,
+      "fail_rate": 60,
+      "quota_rate": 0.15
+    },
+    "college": {
+      "weights": {
+        "per_capita": 10,
+        "ontime": 9,
+        "batch": 9,
+        "rate": 15,
+        "invalid": 8,
+        "dup": 7,
+        "zero": 4
+      },
+      "targets": {
+        "per_capita": 20,
+        "ontime": 0.9,
+        "batch": 0.1,
+        "rate": 0.95,
+        "invalid": 0.05,
+        "dup": 0.1
+      },
+      "tolerances": {
+        "per_capita": 20,
+        "ontime": 0.45,
+        "batch": 0.45,
+        "rate": 0.3,
+        "invalid": 0.2,
+        "dup": 0.35
+      },
+      "zero_points": [
+        4,
+        2,
+        1
+      ],
+      "suspended": {
+        "equip": 12,
+        "reply": 10
+      },
+      "ledger": {
+        "roster": 4,
+        "training": 4,
+        "closing": 5,
+        "apply": 3
+      },
+      "bonus": 5,
+      "grade": {
+        "excellent": 90,
+        "good": 80,
+        "pass": 70,
+        "basic": 60
+      }
+    }
+  },
+  "ui": {
+    "org_name": "教育督导中心",
+    "system_name": "教育督导中心信息员评教分析平台"
+  }
+}

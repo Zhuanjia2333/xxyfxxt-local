@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+"""学期分析总结报告（Markdown），可直接粘进 Word 或飞书文档再排版。"""
+from __future__ import annotations
+
+import time
+
+
+def _p(x):
+    return f"{x*100:.1f}%"
+
+
+def build_report(res: dict, ledger: dict | None = None) -> str:
+    m, c, g = res["metrics"], res["colleges"], res["informants"]
+    ledger = ledger or {}
+    term = m.get("term") or "本期"
+    top = m["top_issues"]
+    ru = (res.get("config") or {}).get("rules") or {}
+    j = ru.get("judge", {})
+    q = ru.get("quality", {})
+    wq = q.get("weights", {})
+    ip = ru.get("informant", {})
+    lim = m.get("limits", {})
+    VMAX, CMAX = lim.get("verify", 62), lim.get("current", 84)
+    LED, BON = lim.get("ledger", 16), lim.get("bonus", 5)
+    low3 = c.nsmallest(3, "verify_score")
+    high3 = c.nlargest(3, "verify_score")
+    lines = []
+    agg = bool((res.get("meta") or {}).get("aggregate"))
+    if agg:
+        lines.append(f"# 学生信息员随堂评教反馈质量分析报告（{term}）")
+    else:
+        lines.append(f"# {term}学生信息员随堂评教反馈质量分析报告")
+    lines.append("")
+    lines.append(f"教育督导中心　{time.strftime('%Y年%m月%d日')}")
+    lines.append("")
+    lines.append("## 一、总体情况")
+    lines.append("")
+    scope_txt = (f"统计范围内（{term}，提交时间 {m.get('date_from','—')} 至 {m.get('date_to','—')}）共收到"
+                 if agg else "本期共收到")
+    lines.append(f"{scope_txt}随堂评教反馈 {m['records']:,} 条，涉及学生信息员 {m['informants']} 人（按一班一名计 {m['classes']} 个班级）、"
+                 f"被评教师 {m['teachers']} 人、课程 {m['courses']} 门、信息员所属学院 {m['colleges']} 个。"
+                 f"经逐条判定，有效 {m['valid']:,} 条，有效率 {_p(m['rate'])}；无效 {m['invalid']:,} 条，占 {_p(1-m['rate'])}。"
+                 f"质量分级为 A—优质 {m['A']} 条、B—合格 {m['B']} 条、C—基本合格 {m['C']} 条、D—无效 {m['D']} 条。")
+    lines.append("")
+    lines.append(f"从履职节奏看，课后 7 日内提交占 {_p(m['within7_rate'])}，早于上课时间提交 {m['early']:,} 条（{_p(m['early_rate'])}）；"
+                 f"存在“单日提交≥10 条且占个人总量≥50%”突击填报行为的信息员占 {_p(m['batch_share'])}。"
+                 f"说明反馈总体可用，但“先填后听、集中补填”的问题仍然明显。")
+    lines.append("")
+    lines.append("## 二、无效反馈的结构")
+    lines.append("")
+    lines.append("| 无效主因 | 条数 | 占无效反馈 | 占全部反馈 |")
+    lines.append("| --- | ---: | ---: | ---: |")
+    for i in top:
+        lines.append(f"| {i['name']} | {i['count']} | {_p(i['share'])} | {_p(i['count']/max(1,m['records']))} |")
+    lines.append(f"| 合计 | {m['invalid']} | 100.0% | {_p(m['invalid']/max(1,m['records']))} |")
+    lines.append("")
+    lines.append(f"整段与他人文字完全相同且≥{j.get('dup_invalid', 3)} 次的反馈 {m['dup_rows']} 条，涉及 {m['dup_persons']} 名信息员，单条最多重复 {m['dup_max']} 次；"
+                 f"同一信息员对同一课程重复提交同一文本 {m['self_dup']} 条。前三位主因合计占无效反馈的 "
+                 f"{sum(i['share'] for i in top[:3])*100:.1f}%，其中“篇幅不足、要素单一、整段照搬”属于最易通过系统校验和培训解决的类型。")
+    lines.append("")
+    lines.append("## 三、信息员所属学院比较")
+    lines.append("")
+    lines.append(f"| 信息员学院 | 信息员 | 条数 | 有效率 | 模板重复率 | 零有效人数 | 7日内提交 | 考核可核验({VMAX:g}) |")
+    lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for _, r in c.iterrows():
+        lines.append(f"| {r.college} | {int(r.informants)} | {int(r.records)} | {_p(r.rate)} | {_p(r.duprate)} | "
+                     f"{int(r.zero)} | {_p(r.within7)} | {r.verify_score:.1f} |")
+    lines.append("")
+    lines.append(f"考核可核验项排名前三为：" + "、".join(f"{r.college}（{r.verify_score:.1f}分）" for _, r in high3.iterrows()) +
+                 "；后三位为：" + "、".join(f"{r.college}（{r.verify_score:.1f}分）" for _, r in low3.iterrows()) +
+                 "。差距主要集中在模板重复率、零有效信息员人数和按时提交率三项，均属学院可直接管理的环节。")
+    lines.append("")
+    lines.append("## 四、信息员履职")
+    lines.append("")
+    lv = m["levels"]
+    iw_sum = sum(float(v) for v in (ru.get("informant", {}).get("weights") or {}).values())
+    lines.append(f"按综合得分（{iw_sum:g} 分，六维指标）评定：优秀 {lv.get('优秀', 0)} 人、良好 {lv.get('良好', 0)} 人、"
+                 f"合格 {lv.get('合格', 0)} 人、不合格 {lv.get('不合格', 0)} 人；优秀名额按 {ip.get('quota_rate', .15)*100:.0f}% 测算共 {m['quota_sum']} 个。")
+    zero = g[g["valid"] == 0].sort_values("college")
+    if len(zero):
+        lines.append("")
+        lines.append("全部反馈判为无效的信息员 " + str(len(zero)) + " 人（" +
+                     "、".join(f"{r['信息员姓名']}（{r.college}，{int(r['n'])}条）" for _, r in zero.iterrows()) +
+                     "），应按“约谈—限期整改—更换补位”处理。")
+    lines.append("")
+    lines.append("## 五、学院考核试算")
+    lines.append("")
+    lines.append(f"按满分 100 分＋加分 {BON:g} 分的标准，本期系统可核验 {VMAX:g} 分，暂缓项 {lim.get('suspended', 22):g} 分因班级台账未固定、系统未开通回复功能暂按满分统一计，"
+                 f"台账 {LED:g} 分与加分 {BON:g} 分待学院报送材料后录入，因此当期可比较口径为 {VMAX:g} 分。")
+    lines.append("")
+    lines.append(f"| 排名 | 二级学院 | 可核验({VMAX:g}) | 当期合计({CMAX:g}) | 台账({LED:g}) | 加分({BON:g}) | 试算总分 | 等次 |")
+    lines.append("| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |")
+    for i, (_, r) in enumerate(c.iterrows(), 1):
+        led = ledger.get(r.college, {})
+        total = r.current_total + led.get("ledger", 0) + led.get("bonus", 0)
+        lines.append(f"| {i} | {r.college} | {r.verify_score:.1f} | {r.current_total:.1f} | "
+                     f"{led.get('ledger', 0):.1f} | {led.get('bonus', 0):.1f} | {total:.1f} | {r.exam_level} |")
+    lines.append("")
+    lines.append("## 六、问题与建议")
+    lines.append("")
+    lines.append("1. **模板化与集中补填是主要矛盾。** 整段重复与突击填报高度重合，建议导出即判、当场退回重填，并在系统中增加有效字数、课程匹配、提交时间窗三项校验。")
+    lines.append("2. **零有效信息员要一人一策。** 对全部无效的信息员由学院约谈、限期一个月整改；连续两学期不合格的按程序更换，空缺岗位 2 周内补齐。")
+    lines.append("3. **把可核验指标纳入学院日常管理。** 有效率、模板重复率、零有效人数、按时提交率按月通报，避免学期末一次性追责。")
+    lines.append("4. **补齐两项制度空白。** 一是固定班级台账，使配备率可核算；二是开通回复功能，使“收集—核实—整改—销号”闭环可核验。")
+    lines.append("5. **判定结果的使用边界要守住。** 无效反馈不作为教师评价依据；有效反馈反映的问题按教学问题流程转办，避免信息员与被评教师对立。")
+    lines.append("")
+    lines.append("## 附：口径说明")
+    lines.append("")
+    lines.append(f"1. 有效性判定：硬性无效（有效字数＜{j.get('min_chars', 15)} 字、敷衍表述、教师口吻、教学要素＜{j.get('min_cats', 1)} 类、"
+                 f"与他人整段相同≥{j.get('dup_invalid', 3)} 次、质量分＜{j.get('min_score', 45)} 分）＋质量分五维"
+                 f"（篇幅 {wq.get('len', 20)}、要素 {wq.get('cat', 30)}、具体性 {wq.get('spec', 25)}、原创性 {wq.get('orig', 15)}、规范性 {wq.get('norm', 10)}）。"
+                 f"以上阈值与分值可在平台「规则配置」调整，本报告按当前参数生成。")
+    lines.append(f"2. 学院归属：以源表“学生信息员学院”为准；本批次源表填写 {m.get('college_provided', 0)} 条，"
+                 f"按学号识别 {m.get('college_fallback', 0)} 条。学院考核按信息员所属学院归集，不按任课教师单位归集。")
+    lines.append("3. 班级数：按“一班一名信息员”暂按学号数计；英语、体育、数学等公共课合班时同一课堂可能有两名分属不同行政班的信息员，"
+                 "学号第 5—6 位为专业班段而非行政班号，正式实施时以学院班级台账固定。")
+    lines.append("4. 回复记录：系统未开通回复功能，回复率项暂缓计分；优秀名额比例由督导中心每学年发文确定。")
+    lines.append("")
+    lines.append("> 本报告由教育督导中心信息员评教分析平台生成，数据口径与《学生信息员随堂评教反馈有效性判定办法（试行）》《优秀学生信息员评定办法（试行）》《二级学院学生信息员管理考核标准（试行）》一致。")
+    return "\n".join(lines)
+
+
+def build_html(res: dict, ledger: dict | None = None) -> str:
+    """简易 HTML 版报告，便于直接打印或发群。"""
+    md = build_report(res, ledger)
+    import html as _h
+    rows = []
+    in_table = False
+    for line in md.split("\n"):
+        if line.startswith("| "):
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if set("".join(cells)) <= set("-: "):
+                continue
+            tag = "th" if not in_table else "td"
+            if not in_table:
+                in_table = True
+                rows.append("<table><thead><tr>" + "".join(f"<th>{_h.escape(c)}</th>" for c in cells) + "</tr></thead><tbody>")
+            else:
+                rows.append("<tr>" + "".join(f"<td>{_h.escape(c)}</td>" for c in cells) + "</tr>")
+            continue
+        if in_table:
+            rows.append("</tbody></table>")
+            in_table = False
+        if line.startswith("# "):
+            rows.append(f"<h1>{_h.escape(line[2:])}</h1>")
+        elif line.startswith("## "):
+            rows.append(f"<h2>{_h.escape(line[3:])}</h2>")
+        elif line.startswith("> "):
+            rows.append(f"<blockquote>{_h.escape(line[2:])}</blockquote>")
+        elif line.strip().startswith("1. ") or line.strip()[:2] in ("2.", "3.", "4.", "5.") or line.strip().startswith(("1.", "2.", "3.", "4.", "5.")):
+            rows.append(f"<p class='li'>{_h.escape(line.strip())}</p>")
+        elif line.strip():
+            rows.append(f"<p>{_h.escape(line)}</p>")
+    if in_table:
+        rows.append("</tbody></table>")
+    body = "\n".join(rows)
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>信息员评教反馈质量分析报告</title>
+<style>
+body{{font-family:"Microsoft YaHei","PingFang SC",sans-serif;max-width:900px;margin:36px auto;padding:0 24px;color:#262626;line-height:1.8}}
+h1{{font-size:24px;color:#1F4E79;border-bottom:2px solid #1F4E79;padding-bottom:10px}}
+h2{{font-size:17px;color:#1F4E79;margin-top:28px}}
+table{{border-collapse:collapse;width:100%;margin:12px 0;font-size:13px}}
+th{{background:#1F4E79;color:#fff;padding:8px;border:1px solid #d9d9d9}}
+td{{padding:7px 8px;border:1px solid #e5e5e5}}
+tr:nth-child(even) td{{background:#fafbfc}}
+blockquote{{border-left:3px solid #1F4E79;margin:16px 0;padding:8px 14px;background:#f5f8fb;color:#595959;font-size:13px}}
+p.li{{margin:6px 0;padding-left:8px}}
+@media print{{body{{margin:0}}}}
+</style></head><body>{body}</body></html>"""
