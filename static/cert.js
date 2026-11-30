@@ -51,18 +51,22 @@
       <button class="btn ghost" id="cd-preset">套用预设</button>
       <button class="btn ghost" id="cd-undo" title="撤销 Ctrl+Z">撤销</button>
       <button class="btn ghost" id="cd-redo" title="重做 Ctrl+Shift+Z">重做</button>
+      <button class="btn" id="cd-preview">预览 / 打印样本</button>
       <span class="cd-grow"></span>
-      <button class="btn ghost" id="cd-add-text">加文字</button>
-      <button class="btn ghost" id="cd-add-img">加图片</button>
-      <button class="btn ghost" id="cd-add-line">加线条</button>
-      <input type="file" id="cd-newimg" accept="image/*" hidden>
-      <button class="btn ghost" id="cd-new">新建</button>
-      <button class="btn ghost" id="cd-copy">另存为</button>
-      <button class="btn ghost" id="cd-rename">重命名</button>
-      <button class="btn ghost" id="cd-default">设为默认</button>
-      <button class="btn ghost" id="cd-del">删除</button>
-      <button class="btn" id="cd-preview">预览样本</button>
       <span class="cd-msg small muted" id="cd-msg"></span>
+    </div>
+    <div class="cd-toolbar cd-toolbar-2">
+      <span class="cd-tag">加元素</span>
+      <button class="btn ghost small" id="cd-add-text">文字</button>
+      <button class="btn ghost small" id="cd-add-img">图片</button>
+      <button class="btn ghost small" id="cd-add-line">线条</button>
+      <input type="file" id="cd-newimg" accept="image/*" hidden>
+      <span class="cd-tag">版式</span>
+      <button class="btn ghost small" id="cd-new">新建</button>
+      <button class="btn ghost small" id="cd-copy">另存为</button>
+      <button class="btn ghost small" id="cd-rename">重命名</button>
+      <button class="btn ghost small" id="cd-default">设为默认</button>
+      <button class="btn ghost small" id="cd-del">删除</button>
     </div>
     <div class="cd-wrap">
       <div class="cd-stage" id="cd-stage">
