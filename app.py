@@ -18,6 +18,7 @@ from flask import (Flask, Response, g, jsonify, redirect, render_template, reque
                    send_file, session, url_for)
 
 import ai
+import audit
 import auth
 import cert
 import engine
@@ -38,6 +39,7 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = 60 * 60 * 12
 store.init_db()
+audit.init()
 auth.bootstrap()
 
 PUBLIC_PREFIX = ("/static/", "/favicon", "/api/auth/login", "/api/health")
@@ -131,7 +133,16 @@ def _guard():
     if role == "college" and request.method in ("POST", "PUT", "PATCH", "DELETE") \
             and path.startswith("/api/batches"):
         return jsonify({"error": "二级学院账号为只读权限", "code": "forbidden"}), 403
+    if path.startswith("/api/audit") and role != "admin":
+        return jsonify({"error": "操作日志仅系统管理员可查看", "code": "forbidden"}), 403
+    if path.endswith("/ledger") and role not in ("admin", "supervisor"):
+        return jsonify({"error": "台账分与加分仅督导中心与系统管理员可录入", "code": "forbidden"}), 403
     return None
+
+
+# 操作日志钩子：注册在权限校验之后，被拦下的请求不进入日志
+app.before_request(audit.before_request)
+app.after_request(audit.after_request)
 
 
 
@@ -675,6 +686,9 @@ def colleges(bid):
 
 @app.post("/api/batches/<int:bid>/ledger")
 def ledger(bid):
+    role = g.user.get("role")
+    if role not in ("admin", "supervisor"):
+        return jsonify({"error": "台账分与加分仅督导中心与系统管理员可录入"}), 403
     if not store.get_batch(bid):
         return jsonify({"error": "批次不存在"}), 404
     d = request.get_json(force=True) or {}
@@ -697,6 +711,41 @@ def ledger(bid):
     clear_agg_cache()
     res = _scope_res(bid)
     return jsonify({"ok": True, "rows": _colleges_payload(res, mine=_my_college())})
+
+
+# ------------------------------------------------------------------ 操作日志
+@app.get("/api/audit")
+def audit_list():
+    a = request.args
+    return jsonify(audit.query(
+        page=a.get("page") or 1, size=a.get("size") or 20,
+        q=(a.get("q") or "").strip(), action=a.get("action") or "",
+        uname=(a.get("uname") or "").strip(),
+        day_from=(a.get("from") or "").strip(), day_to=(a.get("to") or "").strip(),
+        ok=a.get("ok") or "", batch_id=a.get("batch") or None,
+        only_revertible=(a.get("revertible") == "1")))
+
+
+@app.get("/api/audit/meta")
+def audit_meta():
+    return jsonify(audit.meta())
+
+
+@app.get("/api/audit/<int:aid>")
+def audit_detail(aid):
+    d = audit.get(aid)
+    if not d:
+        return jsonify({"error": "日志不存在"}), 404
+    return jsonify(d)
+
+
+@app.post("/api/audit/<int:aid>/revert")
+def audit_revert(aid):
+    ok, msg = audit.restore(aid, g.get("user"))
+    if not ok:
+        return jsonify({"error": msg}), 400
+    clear_agg_cache()
+    return jsonify({"ok": True, "message": msg})
 
 
 # ------------------------------------------------------------------ 导出

@@ -23,6 +23,7 @@ const PAGES = {
   rules: ["规则配置", "判定阈值、比例与分值", "admin,supervisor"],
   formopts: ["填报选项", "评教表单的下拉候选与学期设置", "admin,supervisor"],
   settings: ["系统设置", "问答接口、展示与版权说明", "admin"],
+  audit: ["操作日志", "数据改动记录与回溯", "admin"],
   my: ["我的反馈", "本人履职情况与无效条目", "informant,station"],
   submit: ["继续评教", "信息员与站长提交随堂评教", "informant,station"],
   account: ["我的账户", "本人信息与登录密码", "admin,supervisor,college,informant,station"],
@@ -354,6 +355,7 @@ async function render() {
     if (S.page === "roster") return renderRoster(v);
     if (S.page === "import") return renderImport(v);
     if (S.page === "settings") return renderSettings(v);
+    if (S.page === "audit") return renderAudit(v);
     if (S.page === "rules") return renderRules(v);
     if (S.page === "formopts") return renderFormOpts(v);
     if (S.page === "account") return renderAccount(v);
@@ -944,7 +946,155 @@ function informantDrawer(r) {
     })()}，并在本院名额内。等级最终以学院推荐、复核公示为准。</div>`);
 }
 
+/* ---------------------------------------------------------------- 操作日志 */
+const AUDIT = { page: 1, size: 20, q: "", action: "", uname: "", from: "", to: "", ok: "", revertible: false, data: null, meta: { actions: [], users: [] } };
+
+function batchNameOf(id) {
+  const b = (S.state.batches || []).find(x => String(x.id) === String(id));
+  return b ? (b.name || shortTerm(b)) : `#${id}`;
+}
+
+async function loadAudit() {
+  const p = new URLSearchParams();
+  p.set("page", AUDIT.page); p.set("size", AUDIT.size);
+  ["q", "action", "uname", "from", "to", "ok"].forEach(k => { if (AUDIT[k]) p.set(k, AUDIT[k]); });
+  if (AUDIT.revertible) p.set("revertible", "1");
+  try { AUDIT.data = await api("/api/audit?" + p.toString()); }
+  catch (e) { toast(e.message, true); AUDIT.data = { total: 0, page: 1, size: AUDIT.size, rows: [] }; }
+  return AUDIT.data;
+}
+
+async function renderAudit(v) {
+  if (!AUDIT.meta.actions.length) {
+    try { AUDIT.meta = await api("/api/audit/meta"); } catch (e) { /* 元数据缺失不影响列表 */ }
+  }
+  const d = await loadAudit();
+  const pages = Math.max(1, Math.ceil(d.total / d.size));
+  const opt = (list, cur) => `<option value="">全部</option>` + list.map(x => `<option ${x === cur ? "selected" : ""}>${esc(x)}</option>`).join("");
+  v.innerHTML = `
+  <div class="card card-pad">
+    <div class="row between" style="flex-wrap:wrap;gap:10px">
+      <div><h3 style="margin:0;font-size:16px;color:var(--navy)">数据改动记录</h3>
+        <div class="small muted mt8">系统自动记录各类写操作的原始值与结果值；带快照的记录可一键回溯。共 <b>${d.total}</b> 条。</div></div>
+      <button class="btn sm" id="au-refresh">刷新</button>
+    </div>
+    <div class="row mt18" style="gap:12px;flex-wrap:wrap;align-items:flex-end">
+      <div class="field" style="margin:0"><label>起始日期</label><input class="input" id="au-from" type="date" value="${esc(AUDIT.from)}" style="width:150px"></div>
+      <div class="field" style="margin:0"><label>截止日期</label><input class="input" id="au-to" type="date" value="${esc(AUDIT.to)}" style="width:150px"></div>
+      <div class="field" style="margin:0;min-width:150px"><label>操作人</label><input class="input" id="au-uname" value="${esc(AUDIT.uname)}" placeholder="账号或角色" list="au-users"></div>
+      <datalist id="au-users">${AUDIT.meta.users.map(u => `<option value="${esc(u)}"></option>`).join("")}</datalist>
+      <div class="field" style="margin:0;min-width:190px"><label>操作类型</label><select class="input" id="au-action">${opt(AUDIT.meta.actions, AUDIT.action)}</select></div>
+      <div class="field" style="margin:0"><label>结果</label><select class="input" id="au-ok" style="width:100px">
+        <option value="" ${AUDIT.ok === "" ? "selected" : ""}>全部</option>
+        <option value="1" ${AUDIT.ok === "1" ? "selected" : ""}>成功</option>
+        <option value="0" ${AUDIT.ok === "0" ? "selected" : ""}>失败</option></select></div>
+      <div class="field" style="margin:0;flex:1;min-width:180px"><label>关键词</label><input class="input" id="au-q" value="${esc(AUDIT.q)}" placeholder="动作、对象、账号、请求参数"></div>
+      <label class="row small" style="gap:6px;align-items:center;padding-bottom:9px;cursor:pointer"><input type="checkbox" id="au-rv" ${AUDIT.revertible ? "checked" : ""}>只看可回溯</label>
+      <button class="btn primary" id="au-search">查询</button>
+      <button class="btn" id="au-reset">重置</button>
+    </div>
+  </div>
+
+  <div class="card mt18">
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th style="min-width:140px">时间</th><th>操作人</th><th style="min-width:180px">操作</th><th>对象</th>
+        <th>批次</th><th class="center">结果</th><th class="center">回溯</th><th class="center"></th></tr></thead>
+      <tbody>${d.rows.length ? d.rows.map(r => `<tr>
+        <td class="small muted">${esc(String(r.ts || "").slice(0, 19))}</td>
+        <td class="small"><div class="cell-strong">${esc(r.uname || "—")}</div>${r.role && roleName(r.role) !== r.uname ? `<div class="muted">${esc(roleName(r.role))}</div>` : ""}</td>
+        <td class="small"><div class="cell-strong">${esc(r.action || r.path)}</div><div class="muted">${esc(r.method)} ${esc(r.path)}</div></td>
+        <td class="small">${esc(r.target_label || r.target_table || "—")}</td>
+        <td class="small muted">${r.batch_id ? esc(batchNameOf(r.batch_id)) : "—"}</td>
+        <td class="center">${r.ok ? `<span class="badge ok">成功</span>` : `<span class="badge bad">失败 ${r.status || ""}</span>`}</td>
+        <td class="center small">${r.reverted ? `<span class="badge plain">已回溯</span>` : r.revertible ? `<span class="badge info">可回溯</span>` : `<span class="muted">—</span>`}</td>
+        <td class="center"><button class="btn sm" data-au="${r.id}">详情</button></td></tr>`).join("")
+        : `<tr><td colspan="8" class="center muted" style="padding:26px">没有符合条件的记录</td></tr>`}</tbody>
+    </table></div>
+    <div class="card-pad row between" style="border-top:1px solid var(--line-soft)">
+      <div class="small muted">第 ${d.page} / ${pages} 页，每页 ${d.size} 条</div>
+      <div class="row" style="gap:8px">
+        <button class="btn sm" id="au-prev" ${d.page <= 1 ? "disabled" : ""}>上一页</button>
+        <button class="btn sm" id="au-next" ${d.page >= pages ? "disabled" : ""}>下一页</button>
+      </div>
+    </div>
+  </div>`;
+
+  const readFilters = () => {
+    AUDIT.from = $("#au-from", v).value; AUDIT.to = $("#au-to", v).value;
+    AUDIT.uname = $("#au-uname", v).value.trim(); AUDIT.action = $("#au-action", v).value;
+    AUDIT.ok = $("#au-ok", v).value; AUDIT.q = $("#au-q", v).value.trim();
+    AUDIT.revertible = $("#au-rv", v).checked;
+  };
+  const go = (page) => { readFilters(); AUDIT.page = page; renderAudit(v); };
+  $("#au-search", v).addEventListener("click", () => go(1));
+  $("#au-q", v).addEventListener("keydown", e => { if (e.key === "Enter") go(1); });
+  $("#au-reset", v).addEventListener("click", () => {
+    Object.assign(AUDIT, { page: 1, q: "", action: "", uname: "", from: "", to: "", ok: "", revertible: false });
+    renderAudit(v);
+  });
+  $("#au-refresh", v).addEventListener("click", () => renderAudit(v));
+  $("#au-prev", v).addEventListener("click", () => go(Math.max(1, AUDIT.page - 1)));
+  $("#au-next", v).addEventListener("click", () => go(AUDIT.page + 1));
+  $$("[data-au]", v).forEach(b => b.addEventListener("click", () => auditDetail(b.dataset.au, v)));
+}
+
+function roleName(r) {
+  return ({ admin: "系统管理员", supervisor: "督导中心", college: "学院", informant: "信息员", station: "站长" })[r] || (r || "");
+}
+
+function jsonBlock(o) {
+  if (o == null || o === "") return `<div class="small muted">无（该操作无同类快照）</div>`;
+  let txt = o;
+  try { txt = typeof o === "string" ? o : JSON.stringify(o, null, 2); } catch (e) { txt = String(o); }
+  return `<pre class="small" style="margin:0;background:#f5f8fb;border:1px solid var(--line-soft);border-radius:8px;padding:10px 12px;max-height:210px;overflow:auto;white-space:pre-wrap;word-break:break-all;line-height:1.6">${esc(txt)}</pre>`;
+}
+
+async function auditDetail(id, v) {
+  let d;
+  try { d = await api(`/api/audit/${id}`); } catch (e) { return toast(e.message, true); }
+  const row = (k, val) => `<div class="row small" style="gap:8px;padding:3px 0"><span class="muted" style="min-width:70px">${k}</span><span>${esc(val || "—")}</span></div>`;
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  mask.innerHTML = `<div class="modal modal-lg" style="max-height:90vh;display:flex;flex-direction:column">
+    <div class="modal-h" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <h3>${esc(d.action || "操作详情")}${d.target_label ? ` · ${esc(d.target_label)}` : ""}</h3>
+      <button class="btn sm" data-x>关闭</button></div>
+    <div class="modal-b" style="overflow:auto">
+      <div class="row" style="gap:26px;flex-wrap:wrap">
+        <div>${row("时间", String(d.ts || "").slice(0, 19))}${row("操作人", d.uname ? `${d.uname}${d.role ? "（" + roleName(d.role) + "）" : ""}` : "—")}${row("来源 IP", d.ip)}</div>
+        <div>${row("请求", `${d.method} ${d.path}`)}${row("结果", d.ok ? `成功（${d.status}）` : `失败（${d.status}）`)}
+          ${row("对象", `${d.target_table || ""}${d.target_label ? " · " + d.target_label : ""}`)}${row("批次", d.batch_id ? batchNameOf(d.batch_id) : "—")}</div>
+      </div>
+      <div class="mt18"><div class="small cell-strong" style="margin-bottom:6px">请求参数</div>${jsonBlock(d.payload)}</div>
+      <div class="mt18"><div class="small cell-strong" style="margin-bottom:6px">改动前</div>${jsonBlock(d.before_json)}</div>
+      <div class="mt18"><div class="small cell-strong" style="margin-bottom:6px">改动后</div>${jsonBlock(d.after_json)}</div>
+      ${d.note ? `<div class="small muted mt18">备注：${esc(d.note)}</div>` : ""}
+    </div>
+    <div class="modal-f">
+      ${d.revertible && !d.reverted ? `<button class="btn danger" data-rv>回溯到改动前</button>` : ""}
+      <button class="btn" data-x>关闭</button></div></div>`;
+  document.body.appendChild(mask);
+  const close = () => mask.remove();
+  mask.querySelectorAll("[data-x]").forEach(b => b.addEventListener("click", close));
+  mask.addEventListener("click", e => { if (e.target === mask) close(); });
+  const rv = mask.querySelector("[data-rv]");
+  if (rv) {
+    rv.addEventListener("click", async () => {
+      if (!rv._armed) {
+        rv._armed = true; rv.textContent = "再次点击确认回溯";
+        setTimeout(() => { if (!rv) return; rv._armed = false; rv.textContent = "回溯到改动前"; }, 4000);
+        return;
+      }
+      try {
+        const r = await api(`/api/audit/${d.id}/revert`, { method: "POST" });
+        toast(r.message || "已回溯"); close(); renderAudit(v);
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+}
+
 /* ---------------------------------------------------------------- 学院考核 */
+const LED_ENTRY = { batch: null };
 function renderExam(v) {
   const rows = S.sum.colleges;
   const lim = S.sum.metrics.limits || {};
@@ -955,6 +1105,9 @@ function renderExam(v) {
   const avg = rows.reduce((s, r) => s + (r.verify || 0), 0) / rows.length;
   const agg = S.scope.mode !== "batch";
   const ro = (S.me || {}).role === "college";
+  const canEdit = ["admin", "supervisor"].includes((S.me || {}).role);
+  const batches = S.state.batches || [];
+  const ledBid = (batches.some(b => String(b.id) === String(LED_ENTRY.batch)) ? LED_ENTRY.batch : (S.batch || (batches[0] || {}).id));
   v.innerHTML = `
   ${ro ? `<div class="scope-note">本学院视角：<b>${esc(S.me.college || "")}</b>。本页展示全校学院考核排名，台账分由督导中心录入，学院账号只读。</div>` : ""}
   <div class="kpis">
@@ -970,19 +1123,35 @@ function renderExam(v) {
 
   <div class="card mt18">
     <div class="card-h"><h3>考核试算（可核验 ${VMAX} ＋ 台账 ${LED} ＋ 加分 ${BON}）</h3>
-      <div class="desc">${agg ? "累计口径仅试算可核验分，台账分请在单批次下录入" : "按信息员所属学院归集；台账分、加分可直接录入"}</div></div>
+      <div class="desc">${agg ? "累计口径仅试算可核验分；台账分与加分可在下方录入区任选批次补录" : "按信息员所属学院归集；台账分、加分可在下方录入区任选批次补录"}</div></div>
+    ${canEdit && batches.length ? `<div class="card-pad" style="background:#f6f9fc;border-bottom:1px solid var(--line-soft)">
+      <div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end">
+        <div class="field" style="margin:0;min-width:210px"><label>录入批次</label>
+          <select class="input" id="led-batch">${batches.map(b => `<option value="${b.id}" ${String(b.id) === String(ledBid) ? "selected" : ""}>${esc(shortTerm(b))}</option>`).join("")}</select></div>
+        <div class="field" style="margin:0;min-width:170px"><label>学院</label>
+          <select class="input" id="led-college">${rows.map(r => `<option>${esc(r.college)}</option>`).join("")}</select></div>
+        <div class="field" style="margin:0"><label>台账分（0—${LED}）</label>
+          <input class="input" id="led-pts" type="number" min="0" max="${LED}" step="0.5" value="0" style="width:100px"></div>
+        <div class="field" style="margin:0"><label>加分（0—${BON}）</label>
+          <input class="input" id="led-bon" type="number" min="0" max="${BON}" step="0.5" value="0" style="width:92px"></div>
+        <div class="field" style="margin:0;flex:1;min-width:190px"><label>备注（可空）</label>
+          <input class="input" id="led-note" placeholder="如：整改台账材料核验通过"></div>
+        <button class="btn primary" id="led-save">保存台账</button>
+      </div>
+      <div class="hint mt8">可任选批次补录或修正，不限于当前查看批次；台账分与加分仅督导中心、系统管理员可录入，每次改动均记入「操作日志」，可查询、可回溯。</div>
+    </div>` : ""}
     <div class="table-wrap"><table class="data">
       <thead><tr><th class="center">排名</th><th>学院</th><th class="num">信息员</th><th style="min-width:120px">可核验(${VMAX})</th>
         <th class="num">当期合计(${CMAX})</th><th class="center">台账(${LED})</th><th class="center">加分(${BON})</th>
-        <th class="num">试算总分</th><th class="center">等次</th><th></th></tr></thead>
+        <th class="num">试算总分</th><th class="center">等次</th>${canEdit ? "<th></th>" : ""}</tr></thead>
       <tbody>${rows.map((r, i) => `<tr data-row="${esc(r.college)}">
         <td class="center muted">${i + 1}</td><td class="cell-strong">${esc(r.college)}</td><td class="num">${r.informants}</td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="mini-bar ${(r.verify || 0) / VMAX >= .8 ? "" : (r.verify || 0) / VMAX >= .5 ? "low" : "bad"}" style="width:86px"><i style="width:${(r.verify || 0) / VMAX * 100}%"></i></div><span class="small">${num(r.verify)}</span></div></td>
         <td class="num">${num(r.current)}</td>
-        <td class="center"><input class="input" style="width:66px;padding:5px 8px" type="number" min="0" max="${LED}" step="0.5" value="${r.ledger}" data-led ${agg || ro ? "disabled" : ""}></td>
-        <td class="center"><input class="input" style="width:60px;padding:5px 8px" type="number" min="0" max="${BON}" step="0.5" value="${r.bonus}" data-bon ${agg || ro ? "disabled" : ""}></td>
+        <td class="center">${num(r.ledger)}</td>
+        <td class="center">${num(r.bonus)}</td>
         <td class="num"><b>${num(r.total)}</b></td><td class="center">${levelBadge(r.level)}</td>
-        <td>${agg || ro ? `<span class="small muted">—</span>` : `<button class="btn sm" data-save="${esc(r.college)}">保存</button>`}</td></tr>`).join("")}</tbody>
+        ${canEdit ? `<td>${batches.length ? `<button class="btn sm" data-pick="${esc(r.college)}">录入</button>` : `<span class="small muted">—</span>`}</td>` : ""}</tr>`).join("")}</tbody>
     </table></div>
     <div class="card-pad small muted" style="border-top:1px solid var(--line-soft)">
       台账 ${LED} 分＝名单备案 ${(cp.ledger || {}).roster ?? 4}＋培训 ${(cp.ledger || {}).training ?? 4}＋整改台账 ${(cp.ledger || {}).closing ?? 5}＋结果运用 ${(cp.ledger || {}).apply ?? 3}，需学院报送材料后核验；加分 ${BON} 分由学院申报、督导中心认定。总分上限 ${VMAX + SUS + LED + BON}。
@@ -1009,20 +1178,41 @@ function renderExam(v) {
       </div></div>
   </div>`;
 
-  $$("[data-save]", v).forEach(btn => btn.addEventListener("click", async () => {
-    const tr = btn.closest("tr");
-    const led = Number($("[data-led]", tr).value || 0), bon = Number($("[data-bon]", tr).value || 0);
-    if (led < 0 || led > LED) return toast(`台账分应在 0—${LED} 之间`, true);
-    if (bon < 0 || bon > BON) return toast(`加分应在 0—${BON} 之间`, true);
-    try {
-      const r = await api(`/api/batches/${S.batch || 0}/ledger`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ college: btn.dataset.save, ledger: led, bonus: bon }),
-      });
-      S.sum.colleges = r.rows;
-      toast("已保存台账分"); renderExam(v);
-    } catch (e) { toast(e.message, true); }
-  }));
+  if (canEdit && batches.length) {
+    const bs = $("#led-batch", v), cs = $("#led-college", v), pts = $("#led-pts", v), bon = $("#led-bon", v), note = $("#led-note", v);
+    const loadVal = async () => {
+      if (!bs.value || !cs.value) return;
+      try {
+        const d = await api(`/api/batches/${bs.value}/colleges`);
+        const r = (d.rows || []).find(x => x.college === cs.value) || {};
+        pts.value = r.ledger ?? 0; bon.value = r.bonus ?? 0; note.value = r.note || "";
+      } catch (e) { toast(e.message, true); }
+    };
+    bs.addEventListener("change", () => { LED_ENTRY.batch = bs.value; loadVal(); });
+    cs.addEventListener("change", loadVal);
+    $$("[data-pick]", v).forEach(btn => btn.addEventListener("click", () => {
+      cs.value = btn.dataset.pick; loadVal();
+      cs.scrollIntoView({ block: "center", behavior: "smooth" });
+      setTimeout(() => pts.focus(), 260);
+    }));
+    $("#led-save", v).addEventListener("click", async () => {
+      const led = Number(pts.value || 0), bnv = Number(bon.value || 0);
+      if (!(led >= 0 && led <= LED)) return toast(`台账分应在 0—${LED} 之间`, true);
+      if (!(bnv >= 0 && bnv <= BON)) return toast(`加分应在 0—${BON} 之间`, true);
+      try {
+        const r = await api(`/api/batches/${bs.value}/ledger`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ college: cs.value, ledger: led, bonus: bnv, note: note.value }),
+        });
+        LED_ENTRY.batch = bs.value;
+        toast(`已保存到「${bs.options[bs.selectedIndex].text}」`);
+        if (String(bs.value) === String(S.batch) && S.scope.mode === "batch" && r.rows) {
+          S.sum.colleges = r.rows; renderExam(v);
+        }
+      } catch (e) { toast(e.message, true); }
+    });
+    loadVal();
+  }
 }
 
 /* ---------------------------------------------------------------- 导出 */
