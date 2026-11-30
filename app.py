@@ -277,6 +277,11 @@ def _scope_res(bid):
 
 def _colleges_payload(res, mine=""):
     led = store.get_ledger(res["meta"]["id"]) if res.get("meta") else {}
+    roster_cnt = {}
+    for info in _informant_roster(mine).values():
+        if (info.get("status") or "在册") == "在册":
+            c0 = info.get("college") or ""
+            roster_cnt[c0] = roster_cnt.get(c0, 0) + 1
     rows = []
     for _, r in res["colleges"].iterrows():
         l = led.get(r.college, {})
@@ -288,6 +293,7 @@ def _colleges_payload(res, mine=""):
                  "合格" if total >= gr.get("pass", 70) else "基本合格" if total >= gr.get("basic", 60) else "不合格")
         rows.append({
             "college": r.college, "informants": int(r.informants), "records": int(r.records),
+            "roster": int(roster_cnt.get(r.college, 0)),
             "valid": int(r.valid), "invalid": int(r.invalid), "rate": _num(r.rate, 4),
             "duprate": _num(r.duprate, 4), "zero": int(r.zero), "week7": _num(r.within7, 4),
             "per_capita": _num(r.valid_per_capita), "avgscore": _num(r.avgscore),

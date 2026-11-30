@@ -442,7 +442,7 @@ const lvN = k => (S.sum.informants || []).filter(r => (r.status || "在册") ===
     <div class="kpi accent"><div class="lab">有效反馈率</div><div class="val">${pct(m.rate)}</div>
       <div class="foot">判定口径：六项硬性无效＋质量分≥${S.sum.metrics.min_score || 45}</div></div>
     <div class="kpi"><div class="lab">参与评教信息员</div><div class="val">${int(m.informants)}<small>人</small></div>
-      <div class="foot">按一班一名计 <b>${int(m.classes)}</b> 个班级 · ${int(m.colleges)} 个学院</div></div>
+      <div class="foot">名册在册 <b>${int(ist0.active || m.informants)}</b> 人${ist0.no_record ? ` · 未提交 ${int(ist0.no_record)} 人` : ""} · ${int(m.classes)} 个班级 · ${int(m.colleges)} 个学院</div></div>
     <div class="kpi"><div class="lab">优秀信息员候选</div><div class="val">${int(lvN("优秀"))}<small>人</small></div>
       <div class="foot">良好 ${int(lvN("良好"))} · 合格 ${int(lvN("合格"))} · 不合格 ${int(lvN("不合格"))}${ist0.no_record ? ` · 未提交 ${int(ist0.no_record)}` : ""}${ist0.left ? ` · 离册 ${int(ist0.left)}` : ""}</div></div>
   </div>
@@ -843,12 +843,12 @@ function renderColleges(v) {
   <div class="card mt18">
     <div class="card-h"><h3>学院反馈质量对比</h3><div class="desc">点击行查看考核维度分解</div></div>
     <div class="table-wrap"><table class="data">
-      <thead><tr><th class="num">全校排名</th><th>信息员所属学院</th><th class="num">信息员</th><th class="num">提交</th><th class="num">有效</th>
+      <thead><tr><th class="num">全校排名</th><th>信息员所属学院</th><th class="num">在册/已报</th><th class="num">提交</th><th class="num">有效</th>
         <th style="min-width:120px">有效率</th><th class="num">模板重复率</th><th class="num">零有效</th>
         <th class="num">7日内提交</th><th class="num">人均有效</th><th class="num">平均质量分</th><th class="num">可核验(${S.sum.metrics.limits?.verify ?? 62})</th><th class="center">等次</th></tr></thead>
       <tbody>${rows.map(r => `<tr class="linkish" data-c="${esc(r.college)}"${r.self ? ' style="background:#f4f8fc"' : ""}>
         <td class="num muted">${r.rank || ""}</td>
-        <td class="cell-strong">${esc(r.college)}${r.self ? ' <span class="badge ok">本院</span>' : ""}</td><td class="num">${r.informants}</td><td class="num">${int(r.records)}</td>
+        <td class="cell-strong">${esc(r.college)}${r.self ? ' <span class="badge ok">本院</span>' : ""}</td><td class="num">${r.roster} / ${r.informants}</td><td class="num">${int(r.records)}</td>
         <td class="num">${int(r.valid)}</td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap">${bar(r.rate)}<span class="small">${pct(r.rate)}</span></div></td>
         <td class="num">${pct(r.duprate)}</td><td class="num">${r.zero}</td><td class="num">${pct(r.week7)}</td>
@@ -1170,11 +1170,11 @@ function renderExam(v) {
       <div class="hint mt8">可任选批次补录或修正，不限于当前查看批次；台账分与加分仅督导中心、系统管理员可录入，每次改动均记入「操作日志」，可查询、可回溯。</div>
     </div>` : ""}
     <div class="table-wrap"><table class="data">
-      <thead><tr><th class="center">排名</th><th>学院</th><th class="num">信息员</th><th style="min-width:120px">可核验(${VMAX})</th>
+      <thead><tr><th class="center">排名</th><th>学院</th><th class="num">在册/已报</th><th style="min-width:120px">可核验(${VMAX})</th>
         <th class="num">当期合计(${CMAX})</th><th class="center">台账(${LED})</th><th class="center">加分(${BON})</th>
         <th class="num">试算总分</th><th class="center">等次</th>${canEdit ? "<th></th>" : ""}</tr></thead>
       <tbody>${rows.map((r, i) => `<tr data-row="${esc(r.college)}">
-        <td class="center muted">${i + 1}</td><td class="cell-strong">${esc(r.college)}</td><td class="num">${r.informants}</td>
+        <td class="center muted">${i + 1}</td><td class="cell-strong">${esc(r.college)}</td><td class="num" title="名册在册 ${r.roster} 人，本期已报送 ${r.informants} 人">${r.roster} / ${r.informants}</td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="mini-bar ${(r.verify || 0) / VMAX >= .8 ? "" : (r.verify || 0) / VMAX >= .5 ? "low" : "bad"}" style="width:86px"><i style="width:${(r.verify || 0) / VMAX * 100}%"></i></div><span class="small">${num(r.verify)}</span></div></td>
         <td class="num">${num(r.current)}</td>
         <td class="center">${num(r.ledger)}</td>
