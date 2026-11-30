@@ -112,7 +112,8 @@ def build_xlsx(res: dict, ledger: dict | None = None, template: str = "full") ->
         ("配备率口径", "实际配备接近100%，暂按满分统一计，不形成院际差异"),
         ("回复记录", "系统未开通回复功能，默认无回复，“4.1 回复率”10分暂缓计分"),
         ("优秀名额", f"比例由督导中心每学年发文确定，当前按 {ip.get('quota_rate', .15)*100:.0f}% 测算，"
-                     f"每院不足1名按1名，合计 {m['quota_sum']} 名；优秀门槛 得分≥{ip.get('excellent', {}).get('score', 85)}、"
+                     f"每院不足1名按1名，另设每院保底 {ip.get('min_per_college', 0):g} 名，合计 {m['quota_sum']} 名；"
+                     f"优秀门槛 得分≥{ip.get('excellent', {}).get('score', 85)}、"
                      f"有效率≥{ip.get('excellent', {}).get('rate', 85)}%、有效≥{ip.get('excellent', {}).get('valid', 10)}条"),
         ("重复判定", f"与他人逐字完全相同≥{j.get('dup_invalid', 3)}次判无效；相同2次仍有效，原创性维度降为"
                      f"{q.get('orig', {}).get('dup_soft', 6)}分；同一课程重复提交同一文本再扣{q.get('orig', {}).get('self_dup_penalty', 4)}分"),

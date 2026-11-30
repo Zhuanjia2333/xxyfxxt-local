@@ -76,7 +76,8 @@ def build_report(res: dict, ledger: dict | None = None) -> str:
     lv = m["levels"]
     iw_sum = sum(float(v) for v in (ru.get("informant", {}).get("weights") or {}).values())
     lines.append(f"按综合得分（{iw_sum:g} 分，六维指标）评定：优秀 {lv.get('优秀', 0)} 人、良好 {lv.get('良好', 0)} 人、"
-                 f"合格 {lv.get('合格', 0)} 人、不合格 {lv.get('不合格', 0)} 人；优秀名额按 {ip.get('quota_rate', .15)*100:.0f}% 测算共 {m['quota_sum']} 个。")
+                 f"合格 {lv.get('合格', 0)} 人、不合格 {lv.get('不合格', 0)} 人；优秀名额按 {ip.get('quota_rate', .15)*100:.0f}% 测算、"
+                 f"每院保底 {ip.get('min_per_college', 0):g} 名，共 {m['quota_sum']} 个。")
     zero = g[g["valid"] == 0].sort_values("college")
     if len(zero):
         lines.append("")
@@ -130,7 +131,109 @@ def build_report(res: dict, ledger: dict | None = None) -> str:
     return "\n".join(lines)
 
 
-def build_html(res: dict, ledger: dict | None = None) -> str:
+def _svg_hbar(items, label_w=150, bar_w=430, row_h=26, color="#2c6fa8"):
+    """横向条形图（纯 SVG，打印与浏览器均可渲染）。"""
+    if not items:
+        return ""
+    mx = max(v for _, v, _ in items) or 1
+    h = row_h * len(items) + 16
+    w = label_w + bar_w + 70
+    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" style="max-width:{w}px;display:block;margin:10px 0">']
+    for i, (lab, v, txt) in enumerate(items):
+        y = 8 + i * row_h
+        bw = max(2, v / mx * bar_w)
+        out.append(f'<text x="{label_w - 8}" y="{y + 15}" text-anchor="end" font-size="11" fill="#41566b">{_x(lab)}</text>')
+        out.append(f'<rect x="{label_w}" y="{y + 4}" width="{bar_w}" height="13" rx="3" fill="#eef3f8"/>')
+        out.append(f'<rect x="{label_w}" y="{y + 4}" width="{bw:.1f}" height="13" rx="3" fill="{color}"/>')
+        out.append(f'<text x="{label_w + bar_w + 8}" y="{y + 15}" font-size="11" font-weight="bold" fill="#1f4e79">{_x(txt)}</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _svg_vbar(items, w=620, h=210, bar_w=70):
+    """竖向柱状图。items = [(标签, 数值, 颜色)]"""
+    if not items:
+        return ""
+    mx = max(v for _, v, _ in items) or 1
+    pad_l, pad_b, pad_t = 34, 34, 22
+    ih = h - pad_b - pad_t
+    n = len(items)
+    step = (w - pad_l - 20) / max(1, n)
+    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" style="max-width:{w}px;display:block;margin:10px 0">']
+    for k in range(5):
+        y = pad_t + ih * k / 4
+        val = mx * (1 - k / 4)
+        out.append(f'<line x1="{pad_l}" y1="{y:.1f}" x2="{w - 12}" y2="{y:.1f}" stroke="#e9eff5"/>')
+        out.append(f'<text x="{pad_l - 6}" y="{y + 4:.1f}" text-anchor="end" font-size="9" fill="#93a3b3">{val:.0f}</text>')
+    for i, (lab, v, col) in enumerate(items):
+        cx = pad_l + step * (i + 0.5)
+        bh = max(2, v / mx * ih)
+        x = cx - bar_w / 2
+        y = pad_t + ih - bh
+        out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w}" height="{bh:.1f}" rx="4" fill="{col}"/>')
+        out.append(f'<text x="{cx:.1f}" y="{y - 6:.1f}" text-anchor="middle" font-size="11" font-weight="bold" fill="#1f4e79">{v}</text>')
+        out.append(f'<text x="{cx:.1f}" y="{h - 12}" text-anchor="middle" font-size="11" fill="#6b7f92">{_x(lab)}</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _svg_donut(items, size=250, center_pct=None):
+    """环形图。items = [(标签, 数值)]"""
+    items = [(k, v) for k, v in items if v]
+    if not items:
+        return ""
+    total = sum(v for _, v in items) or 1
+    cx = cy = size / 2
+    r, sw = size * 0.34, size * 0.17
+    colors = ["#1f4e79", "#3f7cb0", "#79a9cf", "#a9c6dd", "#ddb673", "#c8786c"]
+    import math
+    out = [f'<svg viewBox="0 0 {size} {size + 30 + 18 * len(items[:6])}" '
+           f'width="100%" style="max-width:{size + 140}px;display:block;margin:10px auto">']
+    a0 = -90.0
+    for i, (k, v) in enumerate(items):
+        frac = v / total
+        a1 = a0 + 360 * frac
+        la = 1 if frac > 0.5 else 0
+        x0 = cx + r * math.cos(math.radians(a0)); y0 = cy + r * math.sin(math.radians(a0))
+        x1 = cx + r * math.cos(math.radians(a1)); y1 = cy + r * math.sin(math.radians(a1))
+        out.append(f'<path d="M {x0:.2f} {y0:.2f} A {r} {r} 0 {la} 1 {x1:.2f} {y1:.2f}" fill="none" '
+                   f'stroke="{colors[i % len(colors)]}" stroke-width="{sw}"><title>{_x(k)} {v}（{frac*100:.1f}%）</title></path>')
+        a0 = a1
+    cp = f"{center_pct:.1f}%" if center_pct is not None else f"{items[0][1]/total*100:.0f}%"
+    out.append(f'<text x="{cx}" y="{cy - 4}" text-anchor="middle" font-size="10" fill="#7b8b9c">无效占比</text>')
+    out.append(f'<text x="{cx}" y="{cy + 16}" text-anchor="middle" font-size="17" font-weight="bold" fill="#1f4e79">{cp}</text>')
+    for i, (k, v) in enumerate(items[:6]):
+        yy = size + 12 + i * 18
+        out.append(f'<rect x="6" y="{yy - 8}" width="9" height="9" rx="2" fill="{colors[i % len(colors)]}"/>')
+        out.append(f'<text x="20" y="{yy}" font-size="10.5" fill="#5b6f82">{_x(k)}　{v} 条（{v/total*100:.1f}%）</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _x(s):
+    import html as _h
+    return _h.escape(str(s))
+
+
+def _report_charts(res):
+    """按章节准备的图表 HTML。"""
+    m, c = res["metrics"], res.get("colleges")
+    grade = _svg_vbar([
+        ("A 优质", int(m.get("A", 0)), "#2c6fa8"),
+        ("B 合格", int(m.get("B", 0)), "#79a9cf"),
+        ("C 基本合格", int(m.get("C", 0)), "#ddb673"),
+        ("D 无效", int(m.get("D", 0)), "#c8786c"),
+    ])
+    donut = _svg_donut([(i["name"], i["count"]) for i in (m.get("top_issues") or [])[:6]],
+                       center_pct=(1 - float(m.get("rate", 1))) * 100)
+    hbar = ""
+    if c is not None and len(c):
+        rows = c.sort_values("rate", ascending=False).head(10)
+        hbar = _svg_hbar([(r.college, float(r.rate) * 100, f"{float(r.rate)*100:.1f}%") for _, r in rows.iterrows()])
+    return grade, donut, hbar
+
+
+def build_html(res: dict, ledger: dict | None = None):
     """简易 HTML 版报告，便于直接打印或发群。"""
     md = build_report(res, ledger)
     import html as _h
@@ -140,6 +243,13 @@ def build_html(res: dict, ledger: dict | None = None) -> str:
         return _pat.sub(r"<strong>\1</strong>", _h.escape(str(s)))
     rows = []
     in_table = False
+    grade_svg, donut_svg, hbar_svg = _report_charts(res)
+    inserts = {}
+    if grade_svg:
+        inserts["## 一、总体情况"] = ('<div class="chart-wrap">' + grade_svg + "</div>")
+        inserts["## 二、无效反馈的结构"] = ('<div class="chart-wrap">' + donut_svg + "</div>") if donut_svg else ""
+        inserts["## 三、信息员所属学院比较"] = ('<div class="chart-wrap">' + hbar_svg + "</div>") if hbar_svg else ""
+    pending = ""
     for line in md.split("\n"):
         if line.startswith("| "):
             cells = [c.strip() for c in line.strip("|").split("|")]
@@ -158,6 +268,10 @@ def build_html(res: dict, ledger: dict | None = None) -> str:
         if line.startswith("# "):
             rows.append(f"<h1>{_md(line[2:])}</h1>")
         elif line.startswith("## "):
+            if pending:
+                rows.append(pending)
+                pending = ""
+            pending = inserts.get(line.strip(), "")
             rows.append(f"<h2>{_md(line[3:])}</h2>")
         elif line.startswith("> "):
             rows.append(f"<blockquote>{_md(line[2:])}</blockquote>")
@@ -167,6 +281,8 @@ def build_html(res: dict, ledger: dict | None = None) -> str:
             rows.append(f"<p>{_md(line)}</p>")
     if in_table:
         rows.append("</tbody></table>")
+    if pending:
+        rows.append(pending)
     body = "\n".join(rows)
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>信息员评教反馈质量分析报告</title>
 <style>
@@ -179,7 +295,9 @@ td{{padding:7px 8px;border:1px solid #e5e5e5}}
 tr:nth-child(even) td{{background:#fafbfc}}
 blockquote{{border-left:3px solid #1F4E79;margin:16px 0;padding:8px 14px;background:#f5f8fb;color:#595959;font-size:13px}}
 p.li{{margin:6px 0;padding-left:8px}}
-@media print{{body{{margin:0}}}}
+.chart-wrap{{margin:10px 0 16px;border:1px solid #eef2f6;border-radius:8px;padding:8px 12px;background:#fcfdfe}}
+.chart-wrap svg{{max-width:100%}}
+@media print{{body{{margin:0}}.chart-wrap{{break-inside:avoid;page-break-inside:avoid}}}}
 </style></head><body>{body}</body></html>"""
 
 

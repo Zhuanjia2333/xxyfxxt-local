@@ -12,19 +12,22 @@ const PAGES = {
   records: ["判定明细", "逐条结论与判定依据", "admin,supervisor,college,station"],
   colleges: ["学院分析", "全校学院对比与排名", "admin,supervisor,college,station"],
   informants: ["信息员考核", "六维赋分与院内排名", "admin,supervisor"],
-  exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college,station"],
-  export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college,station"],
-  files: ["制度文件", "现行评定与考核依据", "admin,supervisor,college,station"],
+  exam: ["学院考核", "可核验得分与台账分", "admin,supervisor,college"],
+  export: ["报表导出", "Excel 台账与分析报告", "admin,supervisor,college"],
+  files: ["制度文件", "现行评定与考核依据", "admin,supervisor,college,station,informant"],
   certs: ["奖状颁发", "优秀信息员荣誉证书打印", "admin,supervisor"],
   notices: ["公告", "上级发布的通知与工作安排", "admin,supervisor,college,station,informant"],
   chat: ["数据问答", "本期数据与制度口径", "admin,supervisor"],
   roster: ["名册管理", "教师、信息员、站长、任课关系与班级台账", "admin,supervisor,college"],
   users: ["账号管理", "账号、角色与初始密码", "admin,supervisor,college"],
   rules: ["规则配置", "判定阈值、比例与分值", "admin,supervisor"],
+  formopts: ["填报选项", "评教表单的下拉候选与学期设置", "admin,supervisor"],
   settings: ["系统设置", "问答接口、展示与版权说明", "admin"],
   my: ["我的反馈", "本人履职情况与无效条目", "informant,station"],
   submit: ["继续评教", "信息员与站长提交随堂评教", "informant,station"],
+  account: ["我的账户", "本人信息与登录密码", "admin,supervisor,college,informant,station"],
 };
+const BUILTIN_ROLES = ["admin", "supervisor", "college", "informant", "station"];
 
 const S = {
   state: { batches: [], settings: null, org: "" },
@@ -70,8 +73,14 @@ async function api(path, opt = {}) {
   return data;
 }
 function can(page) {
+  const me = S.me || {};
+  if (page === "account") return true;
+  const role = me.role || "";
+  if (!BUILTIN_ROLES.includes(role)) {
+    const p = Array.isArray(me.pages) ? me.pages : (me.pages === "*" ? ["*"] : []);
+    return p.includes("*") || p.includes(page);
+  }
   const roles = (PAGES[page] || [])[2] || "admin,supervisor";
-  const role = (S.me || {}).role || "";
   return roles.split(",").includes(role);
 }
 function toast(msg, isErr = false) {
@@ -101,9 +110,14 @@ function closeDrawer() { $("#drawer").classList.remove("on"); $("#drawer-mask").
 
 /* ---------------------------------------------------------------- 启动 */
 function applyRoleChrome() {
-  const role = (S.me || {}).role || "";
-  $$(".nav a[data-roles], .nav .group[data-roles]").forEach(el => {
-    const ok = el.dataset.roles.split(",").includes(role);
+  const me = S.me || {}, role = me.role || "";
+  const custom = !BUILTIN_ROLES.includes(role);
+  const pages = Array.isArray(me.pages) ? me.pages : (me.pages === "*" ? ["*"] : []);
+  $$(".nav a[data-page]").forEach(el => {
+    let ok;
+    if (el.dataset.page === "account") ok = true;
+    else if (custom) ok = pages.includes("*") || pages.includes(el.dataset.page);
+    else ok = (el.dataset.roles || "").split(",").includes(role);
     el.classList.toggle("role-hidden", !ok);
   });
   $$(".nav .group").forEach(gEl => {
@@ -341,6 +355,8 @@ async function render() {
     if (S.page === "import") return renderImport(v);
     if (S.page === "settings") return renderSettings(v);
     if (S.page === "rules") return renderRules(v);
+    if (S.page === "formopts") return renderFormOpts(v);
+    if (S.page === "account") return renderAccount(v);
     if (S.page === "chat") return renderChat(v);
     if (S.page === "notices") return renderNotices(v);
     if (S.page === "files") return renderFiles(v);
@@ -641,6 +657,8 @@ function renderImport(v) {
 /* ---------------------------------------------------------------- 判定明细 */
 async function renderRecords(v) {
   const f = S.rec;
+  const fac = (f.data || {}).facets || {};
+  const grades = fac.grades && fac.grades.length ? fac.grades : ["A-优质", "B-合格", "C-基本合格", "D-无效"];
   v.innerHTML = `
   <div class="card">
     <div class="filters">
@@ -649,9 +667,21 @@ async function renderRecords(v) {
       </div>
       <select class="input" id="f-college"><option value="">全部学院</option>
         ${(S.sum.colleges || []).map(c => `<option ${f.college === c.college ? "selected" : ""}>${esc(c.college)}</option>`).join("")}</select>
+      <select class="input" id="f-grade"><option value="">全部等级</option>
+        ${grades.map(g => `<option ${f.grade === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
       <select class="input" id="f-reason"><option value="">全部无效主因</option>
         ${(S.sum.reasons || []).map(r => `<option ${f.reason === r.name ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select>
-      <input class="input" id="f-q" placeholder="搜索姓名 / 教师 / 课程 / 内容" style="flex:1;min-width:180px" value="${esc(f.q)}">
+      <input class="input" id="f-q" placeholder="搜索姓名 / 教师 / 课程 / 内容" style="flex:1;min-width:170px" value="${esc(f.q)}">
+    </div>
+    <div class="filters" style="border-top:1px dashed var(--line-soft)">
+      <span class="small muted">提交日期</span>
+      <input class="input" type="date" id="f-d1" style="max-width:150px" value="${esc(f.d1)}">
+      <span class="small muted">至</span>
+      <input class="input" type="date" id="f-d2" style="max-width:150px" value="${esc(f.d2)}">
+      <input class="input" id="f-iname" style="max-width:130px" placeholder="信息员姓名" value="${esc(f.iname)}">
+      <input class="input" id="f-tname" style="max-width:130px" placeholder="任课教师" value="${esc(f.tname)}">
+      <input class="input" id="f-course" style="max-width:150px" placeholder="课程名称" value="${esc(f.course)}" list="f-course-list">
+      <datalist id="f-course-list">${(fac.courses || []).slice(0, 300).map(c => `<option value="${esc(c)}">`).join("")}</datalist>
       <button class="btn" id="f-reset">重置</button>
       <span class="small muted" style="margin-left:auto" id="rec-count"></span>
     </div>
@@ -671,15 +701,31 @@ async function renderRecords(v) {
 
   $$("#seg-valid button").forEach(b => b.addEventListener("click", () => { S.rec.valid = b.dataset.v; S.rec.page = 1; renderRecords(v); }));
   $("#f-college").addEventListener("change", e => { S.rec.college = e.target.value; S.rec.page = 1; loadRecords(); });
+  $("#f-grade").addEventListener("change", e => { S.rec.grade = e.target.value; S.rec.page = 1; loadRecords(); });
   $("#f-reason").addEventListener("change", e => { S.rec.reason = e.target.value; S.rec.page = 1; loadRecords(); });
+  ["f-d1", "f-d2"].forEach(id => $("#" + id).addEventListener("change", e => {
+    S.rec[id === "f-d1" ? "d1" : "d2"] = e.target.value; S.rec.page = 1; loadRecords();
+  }));
   let t; $("#f-q").addEventListener("input", e => { clearTimeout(t); t = setTimeout(() => { S.rec.q = e.target.value.trim(); S.rec.page = 1; loadRecords(); }, 320); });
-  $("#f-reset").addEventListener("click", () => { S.rec = { ...S.rec, page: 1, valid: "", college: "", reason: "", q: "" }; renderRecords(v); });
+  ["f-iname", "f-tname", "f-course"].forEach(id => {
+    let h; const key = id === "f-iname" ? "iname" : id === "f-tname" ? "tname" : "course";
+    $("#" + id).addEventListener("input", e => {
+      clearTimeout(h); h = setTimeout(() => { S.rec[key] = e.target.value.trim(); S.rec.page = 1; loadRecords(); }, 320);
+    });
+  });
+  $("#f-reset").addEventListener("click", () => {
+    S.rec = { ...S.rec, page: 1, valid: "", college: "", grade: "", reason: "", q: "",
+      d1: "", d2: "", iname: "", tname: "", course: "" };
+    renderRecords(v);
+  });
   await loadRecords();
 }
 
 async function loadRecords() {
   const f = S.rec;
-  const qs = new URLSearchParams({ page: f.page, size: f.size, valid: f.valid, college: f.college, reason: f.reason, q: f.q });
+  const qs = new URLSearchParams({ page: f.page, size: f.size, valid: f.valid, college: f.college,
+    reason: f.reason, grade: f.grade || "", q: f.q, d1: f.d1 || "", d2: f.d2 || "",
+    iname: f.iname || "", tname: f.tname || "", course: f.course || "" });
   const d = await api(`/api/batches/${S.batch || 0}/records?${qs}`);
   f.data = d;
   $("#rec-count").textContent = `筛选结果 ${int(d.total)} 条`;
@@ -690,15 +736,19 @@ async function loadRecords() {
     <td class="center">${gradeBadge(r.grade)}</td><td class="num">${r.score}</td>
     <td class="small reason">${r.valid === "有效" ? '<span class="muted">—</span>' : esc(r.main_reason)}</td>
     <td class="small"><div class="text-clip" title="${esc(r.text)}">${esc(r.text)}</div></td>
-    <td class="nowrap"><span class="linkish small" data-detail="${(S.rec.page - 1) * S.rec.size + i}">详情</span></td></tr>`).join("")
+    <td class="nowrap"><span class="linkish small" data-detail="${i}">详情</span></td></tr>`).join("")
     : `<tr><td colspan="12" class="muted" style="text-align:center;padding:34px">没有符合条件的记录</td></tr>`;
-  $$("[data-detail]").forEach(el => el.addEventListener("click", () => recordDrawer(d.rows[Number(el.dataset.detail)])));
+  // 详情按当前页行序取数，避免翻页后索引越界（此前用全局序号导致第二页起点击无反应）
+  $$("#rec-body [data-detail]").forEach(el => el.addEventListener("click", () => {
+    const row = d.rows[Number(el.dataset.detail)];
+    if (row) recordDrawer(row); else toast("该行数据已刷新，请重试", true);
+  }));
   const pages = Math.max(1, Math.ceil(d.total / d.size));
   $("#rec-page-info").textContent = `第 ${d.page} / ${pages} 页，每页 ${d.size} 条`;
   $("#pager").innerHTML = `
     <button class="btn sm" ${d.page <= 1 ? "disabled" : ""} data-p="-1">上一页</button>
     <button class="btn sm" ${d.page >= pages ? "disabled" : ""} data-p="1">下一页</button>`;
-  $$("[data-p]").forEach(b => b.addEventListener("click", () => { S.rec.page = Math.min(pages, Math.max(1, S.rec.page + Number(b.dataset.p))); loadRecords(); }));
+  $$("#pager [data-p]").forEach(b => b.addEventListener("click", () => { S.rec.page = Math.min(pages, Math.max(1, S.rec.page + Number(b.dataset.p))); loadRecords(); }));
 }
 
 function shortTime(t) {
@@ -1022,6 +1072,36 @@ async function renderExport(v) {
     </div>
   </div>
 
+  ${(() => {
+    const m0 = S.sum.metrics || {};
+    const cols = (S.sum.colleges || []).filter(r => !r.self).slice()
+      .sort((a, b) => (b.rate || 0) - (a.rate || 0)).slice(0, 10);
+    const rs = (S.sum.reasons || []).slice(0, 6);
+    const trend = ((S.state && S.state.batches) || []).slice(0, 8).reverse();
+    const useTrend = trend.length >= 2;
+    const lineData = useTrend
+      ? trend.map(b => ({ label: (b.name || "").slice(0, 6), value: (b.rate || 0) * 100, text: pct(b.rate) }))
+      : cols.slice().reverse().map(r => ({ label: (r.college || "").slice(0, 4), value: r.avgscore || 0, text: `${(r.avgscore || 0).toFixed(1)}分` }));
+    const lineTitle = useTrend ? "批次有效率趋势" : "各学院平均质量分";
+    const lineDesc = useTrend ? `最近 ${trend.length} 个批次` : "按有效率降序排列的学院序列";
+    const gradeItems = [
+      { label: "A 优质", value: m0.A || 0, color: "#2c6fa8" },
+      { label: "B 合格", value: m0.B || 0, color: "#79a9cf" },
+      { label: "C 基本合格", value: m0.C || 0, color: "#ddb673" },
+      { label: "D 无效", value: m0.D || 0, color: "#c8786c" },
+    ];
+    return `<div class="grid g2 mt18">
+      <div class="card"><div class="card-h"><h3>各学院有效率</h3><div class="desc">按有效率降序</div></div>
+        <div class="card-pad">${hBarChart(cols.map(r => ({ label: r.college, value: (r.rate || 0) * 100, text: pct(r.rate) })))}</div></div>
+      <div class="card"><div class="card-h"><h3>无效原因构成</h3><div class="desc">共 ${int(m0.invalid)} 条无效反馈</div></div>
+        <div class="card-pad">${donutChart(rs.map(r => ({ label: r.name, value: r.count })), "无效占比", pct(1 - (m0.rate || 0), 0))}</div></div>
+      <div class="card"><div class="card-h"><h3>质量等级分布</h3><div class="desc">按条数</div></div>
+        <div class="card-pad">${vBarChart(gradeItems)}</div></div>
+      <div class="card"><div class="card-h"><h3>${lineTitle}</h3><div class="desc">${lineDesc}</div></div>
+        <div class="card-pad">${lineChart(lineData)}</div></div>
+    </div>`;
+  })()}
+
   <div class="card mt18">
     <div class="card-h"><h3>报告预览</h3><div class="desc">与 Word、打印内容一致，随台账分实时更新</div></div>
     <div class="card-pad"><div class="md" id="md-preview">加载中…</div></div>
@@ -1128,6 +1208,15 @@ async function renderNotices(v) {
   <div class="card mt18">
     <div class="card-h"><h3>公告列表</h3><div class="desc">共 ${rows.length} 条${d.urgent_count ? ` · 加急 ${d.urgent_count} 条` : ""}</div></div>
     <div class="card-pad" id="n-list"></div>
+  </div>
+  <div class="modal-mask" id="n-mask" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-h" style="display:flex;align-items:center;justify-content:space-between">
+        <h3 id="n-mask-title">公告</h3>
+        <button class="btn sm" id="n-mask-x">关闭</button>
+      </div>
+      <div class="modal-b" id="n-mask-body"></div>
+    </div>
   </div>`;
   $("#n-list").innerHTML = rows.length ? rows.map(n => `
     <div class="notice-item${n.urgent ? " urgent" : ""}">
@@ -1139,6 +1228,7 @@ async function renderNotices(v) {
         </div>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
           <span class="badge plain">${esc(audText(n))}</span>
+          <button class="btn sm" data-nview="${n.id}">查看</button>
           ${(role === "admin" || role === "supervisor" || (role === "college" && n.from_role === "college" && n.from_college === (S.me.college || ""))) ? `<button class="btn sm danger" data-ndel="${n.id}">删除</button>` : ""}
         </div>
       </div>
@@ -1146,7 +1236,28 @@ async function renderNotices(v) {
     </div>`).join("") : `<div class="muted" style="text-align:center;padding:28px">暂无公告</div>`;
 
   const audSel = $("#n-aud"), scopeRow = $("#n-target-wrap");
-  if (audSel && scopeRow) {
+  const nmask = $("#n-mask"), nbody = $("#n-mask-body"), ntitle = $("#n-mask-title");
+  const closeNotice = () => { if (nmask) { nmask.hidden = true; nbody.innerHTML = ""; } };
+  if (nmask) {
+    $("#n-mask-x").addEventListener("click", closeNotice);
+    nmask.addEventListener("click", e => { if (e.target === nmask) closeNotice(); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !nmask.hidden) closeNotice(); });
+    $$("[data-nview]", v).forEach(b => b.addEventListener("click", () => {
+      const n = rows.find(x => String(x.id) === String(b.dataset.nview));
+      if (!n) return;
+      const lb = ({ admin: "系统管理员", supervisor: "督导中心", college: "二级学院" })[n.from_role] || n.from_role || "";
+      ntitle.textContent = n.title || "公告";
+      nbody.innerHTML = `
+        <div class="small muted" style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px">
+          <span>发布：${esc(n.from_name || lb)}${n.from_name === lb ? "" : `（${esc(lb)}）`}</span>
+          <span>时间：${esc(n.created_at || "")}</span>
+          <span>对象：${esc(audText(n))}</span>
+          ${n.urgent ? '<span class="badge bad">加急</span>' : ""}
+        </div>
+        <div style="white-space:pre-wrap;line-height:2;font-size:14px;color:var(--ink-2)">${esc(n.body || "")}</div>`;
+      nmask.hidden = false;
+    }));
+  }  if (audSel && scopeRow) {
     const sync = () => { scopeRow.style.display = audSel.value === "all" ? "none" : ""; };
     audSel.addEventListener("change", sync); sync();
   }
@@ -1198,10 +1309,13 @@ async function renderFiles(v) {
   const badge = s => (s === "正式" ? "good" : (s === "送审稿" ? "plain" : "info"));
   v.innerHTML = `
   <div class="card">
-    <div class="card-h"><h3>制度文件</h3><div class="desc">现行评定与考核依据</div></div>
+    <div class="card-h" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+      <div><h3>制度文件</h3><div class="desc">现行评定与考核依据，共 ${rows.length} 份</div></div>
+      ${can ? `<button class="btn primary" id="doc-new">新建制度文件</button>` : ""}
+    </div>
     <div class="card-pad">
       <div class="doc-list">
-        ${rows.map(x => `
+        ${rows.length ? rows.map(x => `
         <div class="doc-item">
           <div class="doc-main">
             <div class="doc-title">${esc(x.title)}</div>
@@ -1214,41 +1328,174 @@ async function renderFiles(v) {
             </div>
           </div>
           <div class="doc-act">
-            ${x.has_file ? `<a class="btn sm" href="${x.url}"${x.is_pdf ? ' target="_blank" rel="noopener"' : ""}>${x.is_pdf ? "在线查看" : "下载"}</a>` : `<span class="small muted">待上传</span>`}
-            ${x.has_file && x.is_pdf ? `<a class="btn sm" href="${x.url}?dl=1">下载</a>` : ""}
-            ${can ? `<button class="btn sm" data-up="${x.key}">上传正式版</button>` : ""}
+            ${x.has_file ? `<button class="btn sm primary" data-view="${x.key}" data-title="${esc(x.title)}">查看</button><a class="btn sm" href="${x.url}?dl=1">下载</a>` : `<span class="small muted">待上传</span>`}
+            ${can ? `<button class="btn sm" data-up="${x.key}">上传文件</button>
+              <button class="btn sm" data-edit="${x.key}">编辑</button>` : ""}
           </div>
-        </div>`).join("")}
+        </div>`).join("") : `<div class="muted" style="padding:24px 0">暂未收录制度文件。系统管理员与督导中心可点右上角「新建制度文件」录入。</div>`}
       </div>
     </div>
   </div>
-  <input type="file" id="doc-file" accept=".pdf,.docx,.doc" style="display:none">`;
+  <input type="file" id="doc-file" accept=".pdf,.docx,.doc" style="display:none">
+  <div class="modal-mask" id="doc-mask" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-h" style="display:flex;align-items:center;justify-content:space-between">
+        <h3 id="doc-mask-title">制度文件</h3>
+        <button class="btn sm" id="doc-mask-x">关闭</button>
+      </div>
+      <div class="modal-b doc-preview" id="doc-mask-body"></div>
+    </div>
+  </div>
+  <div class="modal-mask" id="doc-new-mask" hidden>
+    <div class="modal" style="max-width:760px">
+      <div class="modal-h" style="display:flex;align-items:center;justify-content:space-between">
+        <h3 id="doc-new-title">新建制度文件</h3>
+        <button class="btn sm" id="doc-new-x">关闭</button>
+      </div>
+      <div class="modal-b" style="padding:16px 20px">
+        <div class="grid g2">
+          <div class="field"><label>文件标题 *</label><input class="input" id="dn-title" placeholder="如：学生信息员工作管理办法（试行）"></div>
+          <div class="field"><label>文件编码（可空）</label><input class="input" id="dn-key" placeholder="英文小写，留空自动生成"></div>
+        </div>
+        <div class="field mt8"><label>内容摘要</label><input class="input" id="dn-summary" placeholder="一句话说明文件用途"></div>
+        <div class="grid g3 mt8">
+          <div class="field"><label>状态</label><select class="input" id="dn-status">
+            <option>试行</option><option>正式</option><option>送审稿</option><option>废止</option></select></div>
+          <div class="field"><label>文号（可空）</label><input class="input" id="dn-no" placeholder="如：泸职院教督〔2026〕3号"></div>
+          <div class="field"><label>施行日期（可空）</label><input class="input" type="date" id="dn-issued"></div>
+        </div>
+        <div class="grid g2 mt8">
+          <div class="field"><label>排序（数字小的在前）</label><input class="input" type="number" id="dn-sort" min="0" max="999" value="50"></div>
+          <div class="field"><label>正文文件（Word / PDF，可稍后上传）</label><input class="input" type="file" id="dn-file" accept=".pdf,.docx,.doc"></div>
+        </div>
+        <div class="hint mt8">新建后立即出现在列表中，信息员、站长、学院账号均可查看与下载；正文可在保存时一并上传，也可先建条目后再「上传文件」。</div>
+      </div>
+      <div class="modal-f" style="display:flex;justify-content:space-between;gap:10px;padding:12px 20px;border-top:1px solid var(--line-soft)">
+        <button class="btn ghost" id="doc-new-del" style="display:none">删除此文件</button>
+        <div class="row" style="gap:8px"><button class="btn" id="doc-new-cancel">取消</button>
+          <button class="btn primary" id="doc-new-save">保存</button></div>
+      </div>
+    </div>
+  </div>`;
 
-  if (can) {
-    const inp = $("#doc-file");
-    let pendingKey = "";
-    $$("[data-up]", v).forEach(b => b.addEventListener("click", () => {
-      pendingKey = b.dataset.up; inp.value = ""; inp.click();
-    }));
-    inp.addEventListener("change", async () => {
-      const f = inp.files[0];
-      if (!f) return;
-      const docNo = prompt("文号（可留空）", "");
-      if (docNo === null) return;
-      const issued = prompt("施行日期，如 2026-12-01（可留空）", "");
-      if (issued === null) return;
-      const fd = new FormData();
-      fd.append("file", f);
-      fd.append("status", "正式");
-      fd.append("doc_no", docNo);
-      fd.append("issued_at", issued);
-      try {
-        await api(`/api/docs/${pendingKey}/upload`, { method: "POST", body: fd });
-        toast("正式版已上传");
-        renderFiles(v);
-      } catch (e) { toast(e.message, true); }
-    });
-  }
+  const mask = $("#doc-mask"), maskBody = $("#doc-mask-body"), maskTitle = $("#doc-mask-title");
+  const closeMask = () => { mask.hidden = true; maskBody.innerHTML = ""; };
+  $("#doc-mask-x").addEventListener("click", closeMask);
+  mask.addEventListener("click", e => { if (e.target === mask) closeMask(); });
+  document.addEventListener("keydown", function onEsc(e) {
+    if (e.key !== "Escape") return;
+    if (!mask.hidden) closeMask();
+    const nm = $("#doc-new-mask");
+    if (nm && !nm.hidden) nm.hidden = true;
+  });
+  $$("[data-view]", v).forEach(b => b.addEventListener("click", async () => {
+    maskTitle.textContent = b.dataset.title || "制度文件";
+    maskBody.innerHTML = `<div class="muted" style="padding:26px">正在打开…</div>`;
+    mask.hidden = false;
+    try {
+      const d = await api(`/api/docs/${b.dataset.view}/preview`);
+      if (d.type === "pdf") {
+        maskBody.innerHTML = `<iframe src="${d.url}#view=FitH" style="width:100%;height:74vh;border:0;display:block"></iframe>`;
+      } else {
+        maskBody.innerHTML = `<div class="doc-html">${d.html}</div>`;
+      }
+    } catch (e) {
+      maskBody.innerHTML = `<div class="muted" style="padding:26px">${esc(e.message)}</div>`;
+    }
+  }));
+
+  if (!can) return;
+
+  /* 新建 / 编辑 */
+  const newMask = $("#doc-new-mask");
+  let editingKey = "";
+  const openNew = (row) => {
+    editingKey = row ? row.key : "";
+    $("#doc-new-title").textContent = row ? "编辑制度文件" : "新建制度文件";
+    $("#dn-title").value = row ? row.title : "";
+    $("#dn-key").value = row ? row.key : "";
+    $("#dn-key").disabled = !!row;
+    $("#dn-summary").value = row ? (row.summary || "") : "";
+    $("#dn-status").value = row ? (row.status || "试行") : "试行";
+    $("#dn-no").value = row ? (row.doc_no || "") : "";
+    $("#dn-issued").value = row ? (row.issued_at || "") : "";
+    $("#dn-sort").value = row ? (row.sort ?? 50) : 50;
+    $("#dn-file").value = "";
+    $("#doc-new-del").style.display = row ? "" : "none";
+    newMask.hidden = false;
+  };
+  const closeNew = () => { newMask.hidden = true; };
+  $("#doc-new").addEventListener("click", () => openNew(null));
+  $("#doc-new-x").addEventListener("click", closeNew);
+  $("#doc-new-cancel").addEventListener("click", closeNew);
+  newMask.addEventListener("click", e => { if (e.target === newMask) closeNew(); });
+  $$("[data-edit]", v).forEach(b => b.addEventListener("click", () => {
+    openNew(rows.find(x => x.key === b.dataset.edit));
+  }));
+  $("#doc-new-save").addEventListener("click", async () => {
+    const title = ($("#dn-title").value || "").trim();
+    if (!title) return toast("请填写文件标题", true);
+    const btn = $("#doc-new-save");
+    btn.disabled = true;
+    try {
+      if (editingKey) {
+        await api(`/api/docs/${editingKey}`, { method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, summary: $("#dn-summary").value.trim(), status: $("#dn-status").value,
+            doc_no: $("#dn-no").value.trim(), issued_at: $("#dn-issued").value,
+            sort: Number($("#dn-sort").value || 50) }) });
+        toast("已保存");
+      } else {
+        const fd = new FormData();
+        fd.append("title", title);
+        fd.append("key", $("#dn-key").value.trim());
+        fd.append("summary", $("#dn-summary").value.trim());
+        fd.append("status", $("#dn-status").value);
+        fd.append("doc_no", $("#dn-no").value.trim());
+        fd.append("issued_at", $("#dn-issued").value);
+        fd.append("sort", String(Number($("#dn-sort").value || 50)));
+        const f = $("#dn-file").files[0];
+        if (f) fd.append("file", f);
+        await api("/api/docs", { method: "POST", body: fd });
+        toast("制度文件已新建");
+      }
+      closeNew();
+      renderFiles(v);
+    } catch (e) { toast(e.message, true); }
+    btn.disabled = false;
+  });
+  $("#doc-new-del").addEventListener("click", async () => {
+    if (!editingKey) return;
+    if (!confirm("删除该制度文件条目？正文文件会一并删除，且不可恢复。")) return;
+    try {
+      await api(`/api/docs/${editingKey}`, { method: "DELETE" });
+      toast("已删除"); closeNew(); renderFiles(v);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  /* 上传正文 */
+  const inp = $("#doc-file");
+  let pendingKey = "";
+  $$("[data-up]", v).forEach(b => b.addEventListener("click", () => {
+    pendingKey = b.dataset.up; inp.value = ""; inp.click();
+  }));
+  inp.addEventListener("change", async () => {
+    const f = inp.files[0];
+    if (!f) return;
+    const docNo = prompt("文号（可留空）", "");
+    if (docNo === null) return;
+    const issued = prompt("施行日期，如 2026-12-01（可留空）", "");
+    if (issued === null) return;
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("status", "正式");
+    fd.append("doc_no", docNo);
+    fd.append("issued_at", issued);
+    try {
+      await api(`/api/docs/${pendingKey}/upload`, { method: "POST", body: fd });
+      toast("正式版已上传");
+      renderFiles(v);
+    } catch (e) { toast(e.message, true); }
+  });
 }
 
 /* ---------------------------------------------------------------- 优秀信息员奖状 */
@@ -1615,6 +1862,7 @@ const RULE_SECTIONS = [
       { p: "informant.pass", l: "合格分数线", kind: "num", min: 0, max: 100 },
       { p: "informant.fail_rate", l: "不合格：有效率＜（%）", kind: "num", min: 0, max: 100 },
       { p: "informant.quota_rate", l: "优秀名额比例（%）", kind: "pct", min: 1, max: 50, hint: "每学年由督导中心发文确定，现行按 15% 示例" },
+      { p: "informant.min_per_college", l: "每院保底获奖人数", kind: "num", min: 0, max: 20, step: 1, hint: "本院校内排名前 N 且达良好线即按优秀计，0=不保底" },
       { p: "informant.coverage_points.valid", l: "有效条数分档", kind: "list", wide: true, hint: "对应 1/3/6/10/15/20 条，如 1,3,5,7,9,10" },
       { p: "informant.coverage_points.course", l: "课程门数分档", kind: "list", wide: true, hint: "对应 1/2/4/6/8 门，如 1,2,4,5,6" },
       { p: "informant.coverage_points.week", l: "覆盖周次分档", kind: "list", wide: true, hint: "对应 1/4/7/10 周，如 1,2,3,4" },
@@ -1717,6 +1965,17 @@ async function renderRules(v) {
           <div class="grid g2">${sec.items.map(f => rfField(f, rules)).join("")}</div>
         </div>
       </div>`).join("")}
+      ${(() => {
+        return `<div class="card mt18">
+        <div class="card-h"><h3>五、评教表单选项</h3><div class="desc">已移至独立页面，便于查找</div></div>
+        <div class="card-pad">
+          <div class="row between" style="gap:16px;flex-wrap:wrap">
+            <div class="small" style="flex:1;min-width:240px">信息员、站长填报时的节次、周次、地点候选与学期起始日，现统一在「填报选项」页维护，本页只管判定与考核参数。</div>
+            <a class="btn primary" href="#formopts">前往填报选项</a>
+          </div>
+        </div>
+      </div>`;
+      })()}
     </div>
 
     <div>
@@ -1730,7 +1989,25 @@ async function renderRules(v) {
             <button class="btn sm" id="r-import">导入 JSON</button>
             <button class="btn sm ghost" id="r-reset">恢复默认</button>
           </div>
+          <div class="row mt8" style="gap:8px">
+            <button class="btn sm primary" id="r-parse" style="width:100%">导入制度文件，自动识别参数</button>
+          </div>
+          <div class="hint mt8">上传修订后的制度文件（Word / PDF / Excel / 文本），自动读取其中的数值参数，识别结果核对后再保存，避免逐项手工修改。</div>
           <input type="file" id="r-file" accept=".json,application/json" style="display:none">
+          <input type="file" id="r-parse-file" accept=".docx,.pdf,.xlsx,.xlsm,.csv,.txt,.md" style="display:none">
+          <div class="modal-mask" id="rp-mask" hidden>
+            <div class="modal" style="max-width:720px">
+              <div class="modal-h" style="display:flex;align-items:center;justify-content:space-between">
+                <h3>识别结果</h3>
+                <button class="btn sm" id="rp-x">关闭</button>
+              </div>
+              <div class="modal-b" id="rp-body" style="max-height:66vh;overflow:auto"></div>
+              <div class="modal-f" style="display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--line-soft)">
+                <button class="btn sm" id="rp-cancel">取消</button>
+                <button class="btn sm primary" id="rp-apply">填入表单</button>
+              </div>
+            </div>
+          </div>
           <div id="r-msg" class="hint mt12">保存后写入本机 config.json。</div>
           <div class="divider"></div>
           <div class="small muted">快速核对</div>
@@ -1770,6 +2047,28 @@ async function renderRules(v) {
   };
   $$("#view input").forEach(el => el.addEventListener("change", refreshPreview));
   refreshPreview();
+
+  const fmSave = $("#fm-save");
+  if (fmSave) fmSave.addEventListener("click", async () => {
+    const lines = (id) => ($("#" + id).value || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    const form = {
+      periods: lines("fm-periods"),
+      weeks: Math.max(1, Math.min(30, Number($("#fm-weeks").value || 20))),
+      term_start: $("#fm-start").value,
+      allow_free: $("#fm-free").checked,
+      places: lines("fm-places"),
+    };
+    if (!form.periods.length) return toast("节次选项至少保留一行", true);
+    fmSave.disabled = true; const old = fmSave.textContent; fmSave.textContent = "保存中…";
+    try {
+      await api("/api/form-options", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ form }) });
+      S.state = await api("/api/state");
+      $("#fm-msg").textContent = "已保存，信息员、站长下次打开填报页即生效";
+      toast("评教表单选项已保存");
+    } catch (e) { toast(e.message, true); }
+    fmSave.disabled = false; fmSave.textContent = old;
+  });
 
   $("#r-save").addEventListener("click", async () => {
     const next = collect();
@@ -1812,6 +2111,57 @@ async function renderRules(v) {
     URL.revokeObjectURL(a.href); toast("已导出 rules-config.json");
   });
 
+  /* 制度文件自动识别参数 */
+  let rpFound = [];
+  const rpMask = $("#rp-mask"), rpBody = $("#rp-body");
+  const rpClose = () => { rpMask.hidden = true; };
+  $("#rp-x").addEventListener("click", rpClose);
+  $("#rp-cancel").addEventListener("click", rpClose);
+  rpMask.addEventListener("click", e => { if (e.target === rpMask) rpClose(); });
+  $("#r-parse").addEventListener("click", () => { const f = $("#r-parse-file"); f.value = ""; f.click(); });
+  $("#r-parse-file").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const btn = $("#r-parse"), old = btn.textContent;
+    btn.disabled = true; btn.textContent = "识别中…";
+    try {
+      const fd = new FormData(); fd.append("file", f);
+      const d = await api("/api/rules/parse", { method: "POST", body: fd });
+      rpFound = d.found || [];
+      if (!rpFound.length) {
+        rpBody.innerHTML = `<div class="muted" style="padding:18px 4px">未识别到可对应的参数（共读取 ${int(d.chars)} 字）。请确认文件是否为制度正文，或直接在页面手工调整。</div>`;
+      } else {
+        rpBody.innerHTML = `<div class="hint" style="margin-bottom:10px">《${esc(f.name)}》共读取 ${int(d.chars)} 字，识别到 ${rpFound.length} 项，核对后填入表单：</div>
+        <table class="tbl"><thead><tr><th style="width:30px"><input type="checkbox" id="rp-all" checked></th>
+          <th>参数</th><th style="width:86px">识别值</th><th>原文依据</th></tr></thead><tbody>
+        ${rpFound.map((x, i) => `<tr>
+          <td><input type="checkbox" class="rp-ck" data-i="${i}" checked></td>
+          <td>${esc(x.label)}</td>
+          <td><b>${esc(x.kind === "pct" ? x.value + "%" : x.value)}</b></td>
+          <td class="small muted">…${esc(x.evidence)}…</td></tr>`).join("")}
+        </tbody></table>`;
+        $("#rp-all").addEventListener("change", ev => $$(".rp-ck").forEach(c => { c.checked = ev.target.checked; }));
+      }
+      rpMask.hidden = false;
+    } catch (err) { toast(err.message, true); }
+    btn.disabled = false; btn.textContent = old;
+  });
+  $("#rp-apply").addEventListener("click", () => {
+    if (!rpFound.length) return rpClose();
+    let n = 0;
+    $$(".rp-ck").forEach(ck => {
+      if (!ck.checked) return;
+      const x = rpFound[Number(ck.dataset.i)];
+      const el = $("#" + rfId(x.path));
+      if (!el) return;
+      el.value = x.value;
+      n++;
+      el.style.borderColor = "#2c6fa8"; el.style.background = "#f2f8ff";
+      setTimeout(() => { el.style.borderColor = ""; el.style.background = ""; }, 2600);
+    });
+    refreshPreview(); rpClose();
+    toast(`已填入 ${n} 项，核对无误后点击「保存并应用」`);
+  });
+
   $("#r-import").addEventListener("click", () => $("#r-file").click());
   $("#r-file").addEventListener("change", async e => {
     const f = e.target.files[0]; if (!f) return;
@@ -1831,8 +2181,129 @@ async function renderRules(v) {
   $("#r-summary").innerHTML = `
     有效：字数≥${rules.judge.min_chars}、要素≥${rules.judge.min_cats} 类、整段相同≥${rules.judge.dup_invalid} 次判无效、质量分≥${rules.judge.min_score}。<br>
     等级：A≥${rules.quality.grade.A}、B≥${rules.quality.grade.B}、C≥${rules.quality.grade.C}，其余无效。<br>
-    优秀：得分≥${gate.score}、有效率≥${gate.rate}%、有效≥${gate.valid} 条，名额 ${(rules.informant.quota_rate * 100).toFixed(0)}%。<br>
+    优秀：得分≥${gate.score}、有效率≥${gate.rate}%、有效≥${gate.valid} 条，名额 ${(rules.informant.quota_rate * 100).toFixed(0)}%，每院保底 ${rules.informant.min_per_college ?? 0} 名。<br>
     学院：可核验 ${Object.values(rules.college.weights).reduce((a, b) => a + Number(b), 0)} 分＋暂缓 ${Number(rules.college.suspended.equip) + Number(rules.college.suspended.reply)} 分＋台账 ${Object.values(rules.college.ledger).reduce((a, b) => a + Number(b), 0)} 分；等次 ${rules.college.grade.excellent}/${rules.college.grade.good}/${rules.college.grade.pass}/${rules.college.grade.basic}。`;
+}
+
+/* ================================================================ 填报选项（评教下拉候选） */
+async function renderFormOpts(v) {
+  const st = S.state && S.state.ui ? S.state : await api("/api/state");
+  S.state = st;
+  const f = ((st.settings || {}).ui || {}).form || {};
+  const periods = (f.periods && f.periods.length ? f.periods
+    : ["第1-2节", "第3-4节", "第5-6节", "第7-8节", "第9-10节", "第11-12节"]).join("\n");
+  v.innerHTML = `
+  <div class="scope-note">本页维护信息员、站长填报评教时使用的下拉候选。改动保存后，下一次打开「继续评教」即生效，不影响已提交的历史记录。</div>
+  <div class="card mt18">
+    <div class="card-h"><h3>节次、周次与地点</h3><div class="desc">管理员与督导中心可维护</div></div>
+    <div class="card-pad">
+      <div class="grid g2">
+        <div class="field"><label>节次选项（一行一个）</label>
+          <textarea class="input" id="fm-periods" rows="7">${esc(periods)}</textarea>
+          <div class="hint">如 第1-2节、第3-4节；按学校作息维护，填报页按此顺序生成下拉。</div></div>
+        <div>
+          <div class="field"><label>周次上限</label>
+            <input class="input" type="number" id="fm-weeks" min="1" max="30" value="${esc(f.weeks || 20)}">
+            <div class="hint">按 1—该值生成周次下拉，默认 20。</div></div>
+          <div class="field"><label>学期起始日（用于自动算周次）</label>
+            <input class="input" type="date" id="fm-start" value="${esc(f.term_start || "2026-09-07")}">
+            <div class="hint">选日期后系统按此推算“第几周”，可再手动改。</div></div>
+          <label class="check mt8"><input type="checkbox" id="fm-free" ${f.allow_free === false ? "" : "checked"}> 允许不在候选内时直接手填</label>
+        </div>
+      </div>
+      <div class="field mt12"><label>常用地点（一行一个，可留空）</label>
+        <textarea class="input" id="fm-places" rows="5" placeholder="如：弘礼楼4204">${esc((f.places || []).join("\n"))}</textarea>
+        <div class="hint">这里维护的地点排在候选最前；历史填写过的地点仍会自动累积。</div></div>
+      <div class="row mt12" style="gap:12px"><button class="btn primary" id="fm-save">保存选项</button>
+        <span class="small muted" id="fm-msg">保存后，信息员与站长下次打开填报页即生效</span></div>
+    </div>
+  </div>`;
+  const btn = $("#fm-save");
+  btn.addEventListener("click", async () => {
+    const lines = (id) => ($("#" + id).value || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    const form = {
+      periods: lines("fm-periods"),
+      weeks: Math.max(1, Math.min(30, Number($("#fm-weeks").value || 20))),
+      term_start: $("#fm-start").value,
+      allow_free: $("#fm-free").checked,
+      places: lines("fm-places"),
+    };
+    if (!form.periods.length) return toast("节次选项至少保留一行", true);
+    btn.disabled = true; const old = btn.textContent; btn.textContent = "保存中…";
+    try {
+      await api("/api/form-options", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form) });
+      const ui = ((S.state || {}).settings || {}).ui || {};
+      ui.form = form; S.state.settings = { ...(S.state.settings || {}), ui };
+      $("#fm-msg").textContent = "已保存，填报页下次打开即生效";
+      toast("填报选项已保存");
+    } catch (e) { toast(e.message, true); $("#fm-msg").textContent = e.message; }
+    btn.disabled = false; btn.textContent = old;
+  });
+}
+
+/* ================================================================ 我的账户 */
+async function renderAccount(v) {
+  const me = (await api("/api/auth/me")).user || {};
+  S.me = me;
+  applyRoleChrome();
+  v.innerHTML = `
+  <div class="grid g2">
+    <div class="card">
+      <div class="card-h"><h3>本人信息</h3><div class="desc">姓名、手机号可自行修改，账号与角色由管理员维护</div></div>
+      <div class="card-pad">
+        <dl class="kv">
+          <dt>登录账号</dt><dd>${esc(me.username || "—")}</dd>
+          <dt>角色</dt><dd>${esc(me.role_name || "—")}</dd>
+          <dt>所属学院</dt><dd>${esc(me.college || "—")}</dd>
+          <dt>最近登录</dt><dd>${esc(me.last_login || "—")}</dd>
+        </dl>
+        <div class="divider"></div>
+        <div class="grid g2">
+          <div class="field"><label>姓名</label><input class="input" id="ac-name" value="${esc(me.name || "")}"></div>
+          <div class="field"><label>手机号（可空）</label><input class="input" id="ac-phone" value="${esc(me.phone || "")}"></div>
+        </div>
+        <div class="row mt12"><button class="btn primary" id="ac-save">保存个人信息</button>
+          <span class="small muted" id="ac-msg"></span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>修改密码</h3><div class="desc">至少 8 位，建议字母加数字</div></div>
+      <div class="card-pad">
+        <div class="field"><label>原密码</label><input class="input" type="password" id="ac-old" autocomplete="current-password"></div>
+        <div class="field"><label>新密码</label><input class="input" type="password" id="ac-new" autocomplete="new-password"></div>
+        <div class="field"><label>确认新密码</label><input class="input" type="password" id="ac-new2" autocomplete="new-password"></div>
+        <div class="row mt12"><button class="btn primary" id="ac-pw">修改密码</button>
+          <span class="small muted" id="ac-pw-msg"></span></div>
+        <div class="hint mt12">忘记密码请联系系统管理员或督导中心重置；重置后初始密码为本人账号。</div>
+      </div>
+    </div>
+  </div>`;
+
+  $("#ac-save").addEventListener("click", async () => {
+    const name = ($("#ac-name").value || "").trim(), phone = ($("#ac-phone").value || "").trim();
+    if (name.length < 2) return toast("姓名至少 2 个字", true);
+    try {
+      const r = await api("/api/auth/profile", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, phone }) });
+      S.me = r.user; applyRoleChrome();
+      $("#ac-msg").textContent = "已保存";
+      toast("个人信息已保存");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#ac-pw").addEventListener("click", async () => {
+    const old = $("#ac-old").value, nw = $("#ac-new").value, nw2 = $("#ac-new2").value;
+    if (nw.length < 8) return toast("新密码至少 8 位", true);
+    if (nw !== nw2) return toast("两次输入的新密码不一致", true);
+    try {
+      await api("/api/auth/password", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ old, new: nw }) });
+      $("#ac-old").value = $("#ac-new").value = $("#ac-new2").value = "";
+      $("#ac-pw-msg").textContent = "密码已更新";
+      toast("密码已修改");
+    } catch (e) { toast(e.message, true); }
+  });
 }
 
 /* ================================================================ 信息员：我的反馈 / 继续评教 */
@@ -1978,7 +2449,7 @@ function _cScore(q, s) {
 function bindCombo(id, items, opts = {}) {
   const input = $("#" + id), list = $("#" + id + "-list");
   const data = (items || []).map(x => typeof x === "string" ? { v: x, label: x } : x);
-  let cur = -1, shown = [], selected = null;
+  let cur = -1, shown = [], selected = null, openedByFocus = false;
   const emptyText = opts.empty || "没有候选，直接输入即可";
 
   const render = (q) => {
@@ -1997,13 +2468,22 @@ function bindCombo(id, items, opts = {}) {
     selected = it;
     input.value = it.v;
     list.hidden = true;
+    openedByFocus = false;
     if (opts.onPick) opts.onPick(it);
   };
   const highlight = () => {
     $$(".combo-item", list).forEach(el => el.classList.toggle("on", Number(el.dataset.i) === cur));
   };
 
-  input.addEventListener("focus", () => render(input.value.trim() === (selected?.v || "") ? "" : input.value.trim()));
+  input.addEventListener("focus", () => {
+    if (list.hidden) { render(input.value.trim() === (selected?.v || "") ? "" : input.value.trim()); openedByFocus = true; }
+  });
+  // 已聚焦时再次点击：展开/收起切换，不必先点到别处
+  input.addEventListener("click", () => {
+    if (openedByFocus) { openedByFocus = false; return; }   // 刚由 focus 展开，保留展开状态
+    if (list.hidden) render(input.value.trim() === (selected?.v || "") ? "" : input.value.trim());
+    else list.hidden = true;
+  });
   input.addEventListener("input", () => { selected = null; if (opts.onInput) opts.onInput(); render(input.value.trim()); });
   input.addEventListener("keydown", e => {
     if (list.hidden) return;
@@ -2022,6 +2502,70 @@ function bindCombo(id, items, opts = {}) {
 }
 
 function _pad2(n) { return String(n).padStart(2, "0"); }
+
+function todayISO() {
+  const d = new Date();
+  return `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}`;
+}
+
+function weekdayCN(iso) {
+  const d = new Date(String(iso || "") + "T00:00:00");
+  if (isNaN(d.getTime())) return "";
+  return "星期" + "日一二三四五六"[d.getDay()];
+}
+
+/* 按学期起始日推算第几周 */
+function weekOfTerm(iso, start) {
+  if (!iso || !start) return 0;
+  const a = new Date(String(start) + "T00:00:00"), b = new Date(String(iso) + "T00:00:00");
+  if (isNaN(a.getTime()) || isNaN(b.getTime())) return 0;
+  const days = Math.floor((b - a) / 86400000);
+  if (days < 0) return 0;
+  return Math.floor(days / 7) + 1;
+}
+
+function weekSub() { return ""; }
+
+function buildClassTime(date, week, period) {
+  if (!date) return "";
+  return [date, week, weekdayCN(date), period].filter(Boolean).join(" ");
+}
+
+/* 把历史/导入的上课时间拆成 日期、星期、周次、节次 */
+function splitClassTime(s) {
+  const t = String(s || "").trim();
+  const out = { date: "", wd: "", week: "", period: "" };
+  if (!t) return out;
+  const dm = t.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (dm) {
+    const y = Number(dm[1]), mo = Number(dm[2]), da = Number(dm[3]);
+    const d = new Date(y, mo - 1, da);
+    if (!isNaN(d.getTime())) {
+      out.wd = "星期" + "日一二三四五六"[d.getDay()];
+      out.date = `${mo}月${da}日`;
+    }
+  } else {
+    const w2 = t.match(/星期([一二三四五六日天])/);
+    if (w2) out.wd = "星期" + (w2[1] === "天" ? "日" : w2[1]);
+  }
+  const wk = t.match(/第\s*(\d+)\s*周/);
+  if (wk) out.week = `第${wk[1]}周`;
+  // 先去掉日期本身，避免 “2026-11-13” 被当成节次范围
+  const rest = t.replace(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})\s*日?/, " ")
+    .replace(/星期[一二三四五六日天]/, " ");
+  const okRange = (a, b) => a >= 1 && a <= 12 && b >= a && b <= 12;
+  const p1 = rest.match(/(\d{1,2})\s*[-~—－至]\s*(\d{1,2})\s*节/);
+  const p2 = rest.match(/(\d{1,2})\s*[-~—－至]\s*(\d{1,2})(?!\d)/);
+  const p3 = rest.match(/第?\s*(\d{1,2})\s*节/);
+  if (p1 && okRange(Number(p1[1]), Number(p1[2]))) out.period = `${Number(p1[1])}-${Number(p1[2])}节`;
+  else if (p2 && okRange(Number(p2[1]), Number(p2[2]))) out.period = `${Number(p2[1])}-${Number(p2[2])}节`;
+  else if (p3 && Number(p3[1]) >= 1 && Number(p3[1]) <= 12) out.period = `${Number(p3[1])}节`;
+  // 逗号分隔的历史写法，末段常为教室
+  const place = t.split(/[，,;；]/).map(x => x.trim()).filter(x =>
+    x && /(楼|室|馆|厅|场|机房|教室|中心)/.test(x) && !/第\s*\d+\s*周|星期|\d{1,2}\s*[-~—－至]/.test(x));
+  if (place.length) out.place = place[place.length - 1];
+  return out;
+}
 
 /* 上课时间候选：历史填写 + 近 10 天常见节次 */
 function timeCandidates(history) {
@@ -2057,12 +2601,16 @@ async function renderSubmit(v) {
             <div class="small muted" id="f-tidhint" style="margin-top:4px">工号由系统按姓名自动匹配</div></div>
         </div>
         <div class="grid g2 mt12">
-          <div class="field"><label>上课时间 *</label>${comboMarkup("f-time", "如 2026-11-26 第3-4节")}</div>
-          <div class="field"><label>上课地点 *</label>${comboMarkup("f-place", "如 教学楼 A302")}</div>
+          <div class="field"><label>上课日期 *</label><input type="date" class="input" id="f-date" value="${todayISO()}">
+            <div class="small muted" id="f-wdhint" style="margin-top:4px">选择日期后自动带出星期与周次</div></div>
+          <div class="field"><label>周次 *</label>${comboMarkup("f-week", "如 第12周")}</div>
+        </div>
+        <div class="grid g2 mt12">
+          <div class="field"><label>节次 *</label>${comboMarkup("f-period", "如 第3-4节")}</div>
+          <div class="field"><label>上课地点 *</label>${comboMarkup("f-place", "如 弘礼楼4204")}</div>
         </div>
         <div class="field mt12"><label>评价内容 * <span class="muted small" id="f-count">0 字</span></label>
-          <textarea class="input" id="f-content" rows="7" placeholder="请写清本节课的教学内容、讲解方式、课堂组织与您的收获，不少于 15 字。"></textarea></div>
-        <div class="row mt18"><button class="btn primary" id="f-submit">提交反馈</button>
+          <textarea class="input" id="f-content" rows="7" placeholder="请写清本节课的教学内容、讲解方式、课堂组织与您的收获，不少于 15 字。"></textarea></div>        <div class="row mt18"><button class="btn primary" id="f-submit">提交反馈</button>
           <span class="small muted">提交后进入待归集队列，由督导中心归集判定</span></div>
         <div class="hint mt12">本平台只接收本人提交；站长报送的记录归入所属二级学院统计，由督导中心统一归集判定；已提交内容不能修改，如确需更正请联系督导中心。</div>
       </div>
@@ -2070,15 +2618,20 @@ async function renderSubmit(v) {
     <div class="card">
       <div class="card-h"><h3>我的提交记录</h3><div class="desc">共 ${int(rec.total || rows.length)} 条（含已导入判定的记录）</div></div>
       <div class="table-wrap"><table class="data">
-        <thead><tr><th>课程</th><th>任课教师</th><th>上课时间</th><th>提交时间</th><th class="center">状态</th></tr></thead>
+        <thead><tr><th>课程</th><th>任课教师</th><th>日期</th><th>节次</th><th>周次</th><th>地点</th><th>提交时间</th><th class="center">状态</th></tr></thead>
         <tbody>${rows.length ? rows.map(r => {
           const st = r.status === "待归集" ? '<span class="badge info">待归集</span>'
             : (r.valid === "有效" ? '<span class="badge ok">有效</span>' : '<span class="badge bad">无效</span>');
+          const ct = splitClassTime(r.class_time);
           return `<tr><td class="cell-strong">${esc(r.course)}</td>
           <td class="small">${esc(r.teacher || "—")}</td>
-          <td class="small muted">${esc(r.class_time)}</td><td class="small muted">${esc(r.submit_time)}</td>
+          <td class="small muted nowrap">${esc(ct.date || "—")}${ct.wd ? `<span class="muted"> ${esc(ct.wd.replace("星期", "周"))}</span>` : ""}</td>
+          <td class="small muted nowrap">${esc(ct.period || "—")}</td>
+          <td class="small muted nowrap">${esc(ct.week || "—")}</td>
+          <td class="small muted">${esc(r.class_place || ct.place || "—")}</td>
+          <td class="small muted nowrap">${esc(r.submit_time)}</td>
           <td class="center">${st}</td></tr>`; }).join("")
-          : `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">还没有提交过反馈</td></tr>`}</tbody>
+          : `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">还没有提交过反馈</td></tr>`}</tbody>
       </table></div>
       <div class="card-pad small muted" style="padding-top:10px">已导入批次的记录按学号自动归到本人名下；完整评价原文可在「我的反馈 → 我的评教明细」查看。</div>
     </div>
@@ -2092,8 +2645,24 @@ async function renderSubmit(v) {
     },
   });
   const teacherCombo = bindCombo("f-teacher", teachers, { onPick: (it) => showTid(it.v, it.tid) });
-  bindCombo("f-time", times);
-  bindCombo("f-place", places, { empty: "还没有历史地点，直接输入保存后会自动记住" });
+  const weekCombo = bindCombo("f-week", (opt.weeks || []).map(w => ({ v: `第${w}周`, label: `第${w}周`, sub: weekSub(w) })),
+    { empty: "周次由「设置」限定范围，也可直接输入" });
+  const periodCombo = bindCombo("f-period", (opt.periods || []).map(p => ({ v: p, label: p })),
+    { empty: "节次候选可在「填报选项」页维护" });
+  bindCombo("f-place", places, { empty: "还没有常用地点，可在「填报选项」页维护，或直接输入" });
+
+  // 选择日期后自动带出星期与周次（周次按学期起始日推算，可再手动改）
+  const dateEl = $("#f-date"), wdHint = $("#f-wdhint");
+  const syncDate = () => {
+    const v = dateEl.value;
+    if (!v) { wdHint.textContent = "选择日期后自动带出星期与周次"; return; }
+    const wd = weekdayCN(v);
+    let wk = weekOfTerm(v, opt.term_start);
+    wdHint.innerHTML = `当天是 <b>${esc(wd)}</b>${wk ? `　学期第 <b>${wk}</b> 周` : ""}`;
+    if (wk) weekCombo.set(`第${wk}周`);
+  };
+  dateEl.addEventListener("change", syncDate);
+  syncDate();
 
   function showTid(name, tid) {
     if (!name) { hint.textContent = "工号由系统按姓名自动匹配"; return; }
@@ -2107,14 +2676,17 @@ async function renderSubmit(v) {
   ta.addEventListener("input", () => { $("#f-count").textContent = `${ta.value.trim().length} 字`; });
   $("#f-submit").addEventListener("click", async () => {
     const sel = teacherCombo.selected();
+    const date = $("#f-date").value;
+    const week = weekCombo.get(), period = periodCombo.get(), place = $("#f-place").value.trim();
     const body = {
       course: courseCombo.get(), teacher: teacherCombo.get(),
       teacher_id: sel ? (sel.tid || "") : "",
-      class_time: $("#f-time").value.trim(), class_place: $("#f-place").value.trim(),
+      date, week, period, class_place: place,
+      class_time: buildClassTime(date, week, period),
       content: ta.value.trim(),
     };
-    if (!body.course || !body.teacher || !body.class_time || !body.class_place || !body.content) {
-      toast("课程、教师、上课时间、上课地点和评价内容都要填", true); return;
+    if (!body.course || !body.teacher || !date || !week || !period || !place || !body.content) {
+      toast("课程、教师、日期、周次、节次、地点和评价内容都要填", true); return;
     }
     try {
       const r = await api("/api/my/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -2204,6 +2776,41 @@ async function renderUsers(v) {
       </div>
     </div>
   </div>` : ""}
+
+  ${isAdmin ? (() => {
+    const cards = d.role_cards || [];
+    const PK = d.page_keys || [];
+    return `<div class="card mt18">
+    <div class="card-h"><h3>角色设置</h3><div class="desc">内置角色固定；出台新政策需要新角色时在此新增，可单独指定可见页面</div></div>
+    <div class="card-pad">
+      <div class="table-wrap"><table class="data compact">
+        <thead><tr><th>角色编码</th><th>名称</th><th>可见页面</th><th class="num">账号数</th><th>类型</th><th class="center" style="width:132px">操作</th></tr></thead>
+        <tbody>${cards.map(r => `<tr>
+          <td class="small">${esc(r.code)}</td><td>${esc(r.name)}</td>
+          <td class="small muted" style="max-width:430px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.builtin
+            ? (r.pages === "*" ? "全部" : esc((r.pages || "").split(",").filter(Boolean).map(k => (PAGES[k] || [k])[0]).join("、")))
+            : esc((r.pages || "").split(",").filter(Boolean).map(k => (PAGES[k] || [k])[0]).join("、"))}</td>
+          <td class="num">${int(r.in_use)}</td>
+          <td>${r.builtin ? '<span class="badge plain">内置</span>' : '<span class="badge info">自定义</span>'}</td>
+          <td class="center nowrap">${r.builtin ? '<span class="small muted">—</span>' :
+            `<button class="btn sm" data-redit="${esc(r.code)}">编辑</button><button class="btn sm danger" data-rdel="${esc(r.code)}">删除</button>`}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>
+      <div class="divider"></div>
+      <div class="grid g3">
+        <div class="field"><label>角色编码 *</label><input class="input" id="role-code" placeholder="英文，如 policy_a"></div>
+        <div class="field"><label>角色名称 *</label><input class="input" id="role-name" placeholder="如：教学督导员"></div>
+        <div class="field" style="display:flex;align-items:flex-end;gap:8px"><button class="btn primary" id="role-save">新增角色</button>
+          <button class="btn ghost" id="role-clear">清空</button></div>
+      </div>
+      <div class="field mt8"><label>可访问页面 *</label>
+        <div class="row" id="role-pages" style="flex-wrap:wrap;gap:8px 18px">
+          ${PK.map(k => `<label class="check" style="margin:0"><input type="checkbox" value="${k}"> ${esc((PAGES[k] || [k])[0])}</label>`).join("")}
+        </div>
+        <div class="hint">自定义角色为只读：只能查看所勾选页面的数据，不能导入、修改、导出或发布。</div></div>
+    </div>
+  </div>`;
+  })() : ""}
 
   <div class="card mt18">
     <div class="card-h"><h3>账号列表</h3><div class="desc" id="u-count"></div></div>
@@ -2299,6 +2906,49 @@ async function renderUsers(v) {
       await renderUsers(v);
     } catch (e) { toast(e.message, true); }
   });
+
+  const roleSave = $("#role-save");
+  if (roleSave) {
+    let editing = "";
+    const clearRole = () => {
+      editing = ""; $("#role-code").value = ""; $("#role-code").disabled = false;
+      $("#role-name").value = ""; $$("#role-pages input").forEach(c => { c.checked = false; });
+      roleSave.textContent = "新增角色";
+    };
+    $("#role-clear").addEventListener("click", clearRole);
+    $$("[data-redit]").forEach(b => b.addEventListener("click", () => {
+      const r = (d.role_cards || []).find(x => x.code === b.dataset.redit);
+      if (!r) return;
+      editing = r.code;
+      $("#role-code").value = r.code; $("#role-code").disabled = true;
+      $("#role-name").value = r.name;
+      const ps = (r.pages || "").split(",");
+      $$("#role-pages input").forEach(c => { c.checked = ps.includes(c.value); });
+      roleSave.textContent = "保存修改";
+      $("#role-name").focus();
+    }));
+    roleSave.addEventListener("click", async () => {
+      const code = editing || $("#role-code").value.trim().toLowerCase();
+      const name = $("#role-name").value.trim();
+      const pages = $$("#role-pages input").filter(c => c.checked).map(c => c.value);
+      if (!code) return toast("请填写角色编码", true);
+      if (!name) return toast("请填写角色名称", true);
+      if (!pages.length) return toast("至少勾选一个可访问页面", true);
+      roleSave.disabled = true;
+      try {
+        await api("/api/roles", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, name, pages }) });
+        toast(editing ? "角色已更新" : "角色已新增");
+        await renderUsers(v);
+      } catch (e) { toast(e.message, true); }
+      roleSave.disabled = false;
+    });
+    $$("[data-rdel]").forEach(b => b.addEventListener("click", async () => {
+      if (!confirm(`删除角色「${b.dataset.rdel}」？该角色下如仍有账号需先调整。`)) return;
+      try { await api(`/api/roles/${b.dataset.rdel}`, { method: "DELETE" }); toast("已删除"); await renderUsers(v); }
+      catch (e) { toast(e.message, true); }
+    }));
+  }
 
   const dl = $("#u-college-list");
   if (dl) dl.innerHTML = ((S.sum && S.sum.colleges) || []).map(c => `<option value="${esc(c.college)}">`).join("");
@@ -2695,3 +3345,52 @@ async function renderRoster(v) {
 }
 
 boot().catch(e => { $("#view").innerHTML = `<div class="card card-pad"><b>启动失败：</b>${esc(e.message)}</div>`; });
+
+
+/* ---------------------------------------------------------------- 通用统计图 */
+function hBarChart(items) {
+  if (!items || !items.length) return `<div class="muted small">暂无数据</div>`;
+  const max = Math.max(...items.map(i => i.value), 1);
+  return `<div class="hchart">${items.map((it, i) => `
+    <div class="hrow" title="${esc(it.label)}：${esc(it.text ?? it.value)}">
+      <span class="hl">${esc(it.label)}</span>
+      <span class="hb"><i style="width:${Math.max(2, it.value / max * 100)}%;background:${it.color || (i < 3 ? "#1f4e79" : "#5b93c4")}"></i></span>
+      <span class="hv">${esc(it.text ?? it.value)}</span>
+    </div>`).join("")}</div>`;
+}
+
+function vBarChart(items) {
+  if (!items || !items.length) return `<div class="muted small">暂无数据</div>`;
+  const max = Math.max(...items.map(i => i.value), 1);
+  return `<div class="vchart">${items.map(it => `
+    <div class="vcol" title="${esc(it.label)}：${esc(it.text ?? it.value)}">
+      <div class="vv">${esc(it.text ?? it.value)}</div>
+      <div class="vb"><i style="height:${Math.max(2, it.value / max * 100)}%;background:${it.color || "#2c6fa8"}"></i></div>
+      <div class="vl">${esc(it.label)}</div>
+    </div>`).join("")}</div>`;
+}
+
+function lineChart(items) {
+  if (!items || !items.length) return `<div class="muted small">暂无数据</div>`;
+  const w = 560, h = 232, pl = 42, pr = 16, pt = 18, pb = 34;
+  const max = Math.max(...items.map(i => i.value), 1) * 1.18;
+  const iw = w - pl - pr, ih = h - pt - pb;
+  const X = i => pl + (items.length === 1 ? iw / 2 : iw * i / (items.length - 1));
+  const Y = v => pt + ih * (1 - v / (max || 1));
+  const grid = [0, .25, .5, .75, 1].map(t => {
+    const y = pt + ih * t;
+    return `<line x1="${pl}" y1="${y}" x2="${w - pr}" y2="${y}" stroke="#e9eff5"/>
+      <text x="${pl - 8}" y="${y + 4}" text-anchor="end" font-size="10" fill="#93a3b3">${(max * (1 - t)).toFixed(0)}</text>`;
+  }).join("");
+  const path = items.map((it, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(it.value).toFixed(1)}`).join(" ");
+  const area = `${path} L${X(items.length - 1).toFixed(1)},${pt + ih} L${pl},${pt + ih} Z`;
+  const dots = items.map((it, i) => `<circle cx="${X(i).toFixed(1)}" cy="${Y(it.value).toFixed(1)}" r="3.4" fill="#fff" stroke="#1f4e79" stroke-width="2"><title>${esc(it.label)}：${esc(it.text ?? it.value)}</title></circle>`).join("");
+  const labels = items.map((it, i) => `<text x="${X(i).toFixed(1)}" y="${h - 12}" text-anchor="middle" font-size="10" fill="#8193a5">${esc(it.label)}</text>`).join("");
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">
+    ${grid}
+    <defs><linearGradient id="lgArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c6fa8" stop-opacity=".22"/><stop offset="1" stop-color="#2c6fa8" stop-opacity="0"/></linearGradient></defs>
+    <path d="${area}" fill="url(#lgArea)"/>
+    <path d="${path}" fill="none" stroke="#1f4e79" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+    ${dots}${labels}</svg>`;
+}

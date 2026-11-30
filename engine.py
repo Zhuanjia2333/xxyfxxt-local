@@ -146,7 +146,22 @@ def _score_from_brackets(value, brackets):
     return brackets[-1][1]
 
 
-def _features(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
+def _apply_college_map(df: pd.DataFrame, college_map: dict | None) -> pd.DataFrame:
+    """用名册登记的学院覆盖学号编码推断值（名册为准，源表次之，学号识别兜底）。"""
+    if not college_map or "信息员学号" not in df.columns:
+        return df
+    over = df["信息员学号"].astype(str).str.strip().map(
+        lambda s: _canon_college(college_map.get(str(s), ""))).fillna("")
+    has = over != ""
+    if not has.any():
+        return df
+    df = df.copy()
+    df.loc[has, "college"] = over[has]
+    df.loc[has, "college_from"] = "名册"
+    return df
+
+
+def _features(df: pd.DataFrame, rules: dict, college_map: dict | None = None) -> pd.DataFrame:
     q, j = rules["quality"], rules["judge"]
     df = df.copy()
     text = df["评价内容（主观题）"].astype(str).str.replace("\u00a0", " ", regex=False) \
@@ -342,6 +357,7 @@ def _features(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
         provided = pd.Series("", index=df.index, dtype=object)
     df["college_from"] = np.where(provided != "", "源表", "学号识别")
     df["college"] = np.where(provided != "", provided, mapped)
+    df = _apply_college_map(df, college_map)
     df["class_seg"] = df["信息员学号"].str[:2] + "级" + df["信息员学号"].str[4:6] + "段"
     df["tpl_dup"] = df["dup_multi"] | (df["self_n"] >= 2)
     return add_time_labels(df)
@@ -444,17 +460,25 @@ def _informants(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
     g["score_total"] = (g[["s1", "s2", "s3", "s4", "s5", "s6"]].sum(axis=1) / iw_sum * 100).round(1)
 
     quota_rate = ip["quota_rate"]
-    quota = {xy: max(1, round(quota_rate * cnt)) for xy, cnt in g.groupby("college").size().items()}
+    min_per = int(ip.get("min_per_college") or 0)
+    quota = {xy: max(min_per, 1, round(quota_rate * cnt)) if min_per else max(1, round(quota_rate * cnt))
+             for xy, cnt in g.groupby("college").size().items()}
+    # 保底名额不应超过本院信息员人数
+    quota = {xy: min(q, int(g[g["college"] == xy].shape[0])) for xy, q in quota.items()}
     g["quota"] = g["college"].map(quota).fillna(0)
     g["rank"] = g.groupby("college")["score_total"].rank(ascending=False, method="min").astype(int)
 
     ex = ip["excellent"]
 
     def level(r):
-        if r["valid"] == 0 or r["rate"] * 100 < ip["fail_rate"]:
+        ok_base = not (r["valid"] == 0 or r["rate"] * 100 < ip["fail_rate"])
+        if not ok_base:
             return "不合格"
         if (r["score_total"] >= ex["score"] and r["rate"] * 100 >= ex["rate"] and
                 r["valid"] >= ex["valid"] and r["rank"] <= r["quota"]):
+            return "优秀"
+        # 每院保底名额：本院排名在保底数内、且达到良好线，按保底评优，保证院际相对公平
+        if min_per and r["rank"] <= min_per and r["score_total"] >= ip["good"]:
             return "优秀"
         if r["score_total"] >= ip["good"]:
             return "良好"
@@ -564,7 +588,7 @@ def analyze(path: str, cfg: dict | None = None) -> dict:
         override = rules_mod.deep_merge(override, patch)
     rules = rules_mod.merge(override)
     raw = read_source(path)
-    df = _features(raw, rules)
+    df = _features(raw, rules, cfg.get("college_map"))
     return aggregate(df, {**cfg, "rules": rules})
 
 
@@ -576,6 +600,7 @@ def aggregate(df: pd.DataFrame, cfg: dict | None = None) -> dict:
         raise EngineError("所选范围内没有反馈记录，请调整统计范围。")
     if "学年" not in df.columns or "学期段" not in df.columns:
         df = add_time_labels(df)
+    df = _apply_college_map(df, cfg.get("college_map"))
     df = df.reset_index(drop=True)
     g = _informants(df, rules)
     c = _colleges(df, g, rules)
@@ -593,7 +618,8 @@ def aggregate(df: pd.DataFrame, cfg: dict | None = None) -> dict:
         "classes": int(df["信息员学号"].nunique()),   # 一班一人口径
         "class_segs": int(df["class_seg"].nunique()),
         "colleges": int(df["college"].nunique()),
-        "college_provided": int((df["college_from"] == "源表").sum()),
+        "college_provided": int(df["college_from"].isin(["名册", "源表"]).sum()),
+        "college_roster": int((df["college_from"] == "名册").sum()),
         "college_fallback": int((df["college_from"] == "学号识别").sum()),
         "teachers": int(df["任课教师姓名"].nunique()) if "任课教师姓名" in df.columns else 0,
         "courses": int(df["课程"].nunique()),
@@ -616,6 +642,7 @@ def aggregate(df: pd.DataFrame, cfg: dict | None = None) -> dict:
         "quota_sum": int(g.groupby("college")["quota"].first().sum()),
         "term": cfg.get("term") or "",
         "quota_rate": rules["informant"]["quota_rate"],
+        "min_per_college": int(rules["informant"].get("min_per_college") or 0),
         "min_score": rules["judge"]["min_score"],
         "min_chars": rules["judge"]["min_chars"],        "limits": {
             "verify": float(c["verify_max"].iloc[0]) if len(c) else float(sum(rules["college"]["weights"].values())),
@@ -655,7 +682,7 @@ def demo_summary(res: dict) -> str:
     m, c, g = res["metrics"], res["colleges"], res["informants"]
     lines = [f"学期：{m.get('term') or '未命名'}；记录 {m['records']} 条，有效 {m['valid']}（{m['rate']:.1%}），无效 {m['invalid']}。",
              f"信息员 {m['informants']} 人，班级按一班一人计 {m['classes']} 个，被评教师 {m['teachers']} 人，课程 {m['courses']} 门。",
-             f"学院归属：以源表“学生信息员学院”为准。"]
+             f"学院归属：以学生信息员名册登记的学院为准；名册未登记时，取源表学院，再按学号编码规则识别。"]
     lines.append("信息员学院数据：")
     lim = m["limits"]["verify"]
     for _, r in c.iterrows():

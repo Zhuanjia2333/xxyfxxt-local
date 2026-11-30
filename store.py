@@ -86,6 +86,10 @@ def init_db():
             teacher TEXT, teacher_id TEXT, course TEXT, class_time TEXT,
             class_place TEXT, content TEXT, submit_time TEXT, status TEXT DEFAULT '待归集',
             batch_id INTEGER, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS roles(
+            code TEXT PRIMARY KEY, name TEXT, pages TEXT DEFAULT '',
+            builtin INTEGER DEFAULT 0, status TEXT DEFAULT '启用',
+            sort INTEGER DEFAULT 0, created_at TEXT);
         """)
         # 老库补列（SQLite 的 ALTER TABLE 不支持 IF NOT EXISTS）
         cols = {r["name"] for r in c.execute("PRAGMA table_info(feedback)").fetchall()}
@@ -274,6 +278,32 @@ def touch_login(uid):
                   (time.strftime("%Y-%m-%d %H:%M:%S"), uid))
 
 
+def list_roles():
+    with conn() as c:
+        rows = c.execute("SELECT code,name,pages,builtin,status,sort FROM roles ORDER BY builtin DESC, sort, code").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_role(code):
+    with conn() as c:
+        r = c.execute("SELECT * FROM roles WHERE code=?", (code,)).fetchone()
+    return dict(r) if r else None
+
+
+def upsert_role(code, name, pages="", builtin=0, status="启用", sort=50):
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    with conn() as c:
+        c.execute("INSERT INTO roles(code,name,pages,builtin,status,sort,created_at) VALUES(?,?,?,?,?,?,?)"
+                  " ON CONFLICT(code) DO UPDATE SET name=?, pages=?, status=?, sort=?",
+                  (code, name, pages, int(builtin), status, int(sort), now,
+                   name, pages, status, int(sort)))
+
+
+def delete_role(code):
+    with conn() as c:
+        c.execute("DELETE FROM roles WHERE code=? AND builtin=0", (code,))
+
+
 def list_teachers():
     with conn() as c:
         rows = c.execute("SELECT * FROM teachers ORDER BY college,tid").fetchall()
@@ -299,6 +329,21 @@ def delete_teacher(tid):
         return c.execute("DELETE FROM teachers WHERE tid=?", (tid,)).rowcount
 
 
+def college_map():
+    """学号→学院：以学生信息员名册登记的学院为准，名册缺登记时取该学号账号上的学院。"""
+    out = {}
+    with conn() as c:
+        for r in c.execute("SELECT sid, college FROM informants"):
+            sid, xy = str(r["sid"] or "").strip(), (r["college"] or "").strip()
+            if sid and xy:
+                out[sid] = xy
+        for r in c.execute("SELECT username, college FROM users WHERE role='informant'"):
+            sid, xy = str(r["username"] or "").strip(), (r["college"] or "").strip()
+            if sid and xy and sid not in out:
+                out[sid] = xy
+    return out
+
+
 def list_informants():
     with conn() as c:
         rows = c.execute("SELECT * FROM informants ORDER BY college,sid").fetchall()
@@ -320,6 +365,18 @@ def upsert_informant(sid, name, college, class_name="", status="在册", phone="
                   " note=excluded.note, updated_at=excluded.updated_at",
                   (sid, name, college, class_name, status, phone, note,
                    time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def set_informant_college(sid, college):
+    with conn() as c:
+        return c.execute("UPDATE informants SET college=?, updated_at=? WHERE sid=?",
+                         (college, time.strftime("%Y-%m-%d %H:%M:%S"), sid)).rowcount
+
+
+def set_user_college(username, college):
+    with conn() as c:
+        return c.execute("UPDATE users SET college=? WHERE username=? AND role='informant'",
+                         (college, username)).rowcount
 
 
 def delete_informant(sid):
@@ -397,6 +454,48 @@ def update_doc_file(key, file_name, file_path, status, doc_no, issued_at, who):
                   " updated_at=?, updated_by=? WHERE key=?",
                   (file_name, file_path, status, doc_no, issued_at,
                    time.strftime("%Y-%m-%d %H:%M:%S"), who, key))
+
+
+def add_doc(key, title, summary="", status="试行", doc_no="", issued_at="",
+            file_name="", file_path="", sort=50, who=""):
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    with conn() as c:
+        c.execute("INSERT INTO docs(key,title,summary,status,doc_no,issued_at,file_name,file_path,"
+                  "sort,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                  (key, title, summary, status, doc_no, issued_at, file_name, file_path,
+                   int(sort), now, who))
+    return key
+
+
+def update_doc_meta(key, title=None, summary=None, status=None, doc_no=None,
+                    issued_at=None, sort=None, who=""):
+    doc = get_doc(key)
+    if not doc:
+        return False
+    with conn() as c:
+        c.execute("UPDATE docs SET title=?, summary=?, status=?, doc_no=?, issued_at=?, sort=?,"
+                  " updated_at=?, updated_by=? WHERE key=?",
+                  (doc["title"] if title is None else title,
+                   doc["summary"] if summary is None else summary,
+                   doc["status"] if status is None else status,
+                   doc["doc_no"] if doc_no is None else doc_no,
+                   doc["issued_at"] if issued_at is None else issued_at,
+                   doc["sort"] if sort is None else int(sort),
+                   time.strftime("%Y-%m-%d %H:%M:%S"), who, key))
+    return True
+
+
+def delete_doc(key):
+    doc = get_doc(key)
+    with conn() as c:
+        c.execute("DELETE FROM docs WHERE key=?", (key,))
+    p = (doc or {}).get("file_path") or ""
+    if p and os.path.exists(p):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return doc
 
 
 def list_teaching():

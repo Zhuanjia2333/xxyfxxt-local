@@ -33,6 +33,7 @@ DEFAULT_RULES = {
         "pass": 60,
         "fail_rate": 60,
         "quota_rate": 0.15,
+        "min_per_college": 1,      # 每学院保底获奖人数（0=不保底）
     },
     "college": {
         "weights": {"per_capita": 10, "ontime": 9, "batch": 9, "rate": 15,
@@ -95,6 +96,7 @@ def validate(rules):
     need(i["excellent"]["score"] <= 100, "优秀分数线不得超过 100")
     need(0 <= i["excellent"]["rate"] <= 100, "优秀有效率门槛为百分数 0—100")
     need(0 < i["quota_rate"] <= 1, "优秀名额比例为 0—1 的小数（如 0.15）")
+    need(0 <= int(i.get("min_per_college") or 0) <= 20, "每院保底获奖人数建议 0—20 人")
     for key in ("valid", "course", "week"):
         need(bool(i["coverage_points"].get(key)), f"覆盖分档 {key} 不能为空")
 

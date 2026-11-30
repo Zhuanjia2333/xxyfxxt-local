@@ -138,7 +138,8 @@ def local_answer(q: str, res: dict) -> dict:
         elif any(k in ql for k in ("优秀", "名额", "评定", "信息员考核")):
             lv = m["levels"]
             parts.append("信息员等级分布：" + "，".join(f"{k} {v} 人" for k, v in lv.items()) +
-                         f"；按 {m.get('quota_rate', .15)*100:.0f}% 测算优秀名额共 {m['quota_sum']} 个（每院不足1名按1名）。")
+                         f"；按 {m.get('quota_rate', .15)*100:.0f}% 测算、每院保底 {(m.get('min_per_college') or 0):g} 名，"
+                         f"优秀名额共 {m['quota_sum']} 个（每院不足1名按1名）。")
             top = g[g["level"] == "优秀"].nlargest(5, "score_total")
             if len(top):
                 parts.append("得分靠前的候选：" + "；".join(

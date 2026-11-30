@@ -2,12 +2,15 @@
 """Flask 应用（服务器版）：页面 + JSON 接口，带登录与三类角色。"""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
 import os
 import re
+import tempfile
 import time
+import uuid
 from datetime import datetime
 
 import pandas as pd
@@ -20,6 +23,7 @@ import engine
 import exporter
 import imports
 import report
+import ruleparse
 import rules as rules_mod
 import store
 import template as template_mod
@@ -63,7 +67,18 @@ def _guard():
         return None
     if path.startswith("/api/notices"):
         return None      # 公告：登录即可读；发布权限在接口内按角色校验
+    if auth.is_custom(role):
+        # 自定义角色：只放行只读数据与制度文件查看，管理类接口一律拒绝
+        read_ok = ("/api/state", "/api/scope", "/api/batches", "/api/docs", "/api/cert-style",
+                   "/api/notices", "/api/form-options")
+        if request.method == "GET" and path.startswith(read_ok):
+            return None
+        if auth.wants_json():
+            return jsonify({"error": "该角色为只读权限，不能执行此项操作", "code": "forbidden"}), 403
+        return redirect(url_for("index"))
     if role == "informant":
+        if path.startswith("/api/docs") and request.method == "GET":
+            return None      # 信息员可查看制度文件；发布/上传仍限管理员与督导中心
         if auth.wants_json():
             return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
         return redirect(url_for("index"))
@@ -75,6 +90,9 @@ def _guard():
             return jsonify({"error": "站长账号没有该操作权限", "code": "forbidden"}), 403
         if path.startswith("/api/batches") and request.method != "GET":
             return jsonify({"error": "站长账号为只读权限", "code": "forbidden"}), 403
+        # 报表导出与学院考核不向站长开放
+        if "/export" in path or "/report" in path or path.endswith("/ledger"):
+            return jsonify({"error": "站长账号不能导出报表或查看学院考核", "code": "forbidden"}), 403
     if path.startswith("/api/stations") and role not in STAFF:
         return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
     if role == "college" and path.startswith("/api/stations") and request.method == "DELETE":
@@ -83,6 +101,11 @@ def _guard():
         return jsonify({"error": "仅系统管理员可操作", "code": "forbidden"}), 403
     if path.startswith("/api/users") and role not in STAFF:
         return jsonify({"error": "没有该操作权限", "code": "forbidden"}), 403
+    if path.startswith("/api/roles"):
+        if request.method == "GET" and role in ("admin", "supervisor"):
+            return None
+        if role != "admin":
+            return jsonify({"error": "角色设置仅系统管理员可操作", "code": "forbidden"}), 403
     if role == "college" and path.startswith("/api/users") and (
             request.method == "DELETE" or path.endswith("/import") or path.endswith("/template.xlsx")
             or path.endswith("/sync-roster")):
@@ -99,6 +122,8 @@ def _guard():
         return jsonify({"error": "规则配置仅督导中心与系统管理员可操作", "code": "forbidden"}), 403
     if path.startswith(SETTINGS_ZONE) and role != "admin":
         return jsonify({"error": "系统设置仅系统管理员可操作", "code": "forbidden"}), 403
+    if path.startswith("/api/form-options") and role not in ("admin", "supervisor"):
+        return jsonify({"error": "评教表单选项仅督导中心与系统管理员可维护", "code": "forbidden"}), 403
     if path.startswith(CHAT_ZONE) and role == "college":
         return jsonify({"error": "二级学院账号不开放数据问答", "code": "forbidden"}), 403
     if role == "college" and request.method in ("POST", "PUT", "PATCH", "DELETE") \
@@ -124,14 +149,25 @@ def _num(x, nd=1):
         return None
 
 
+def _college_sig():
+    """名册学院口径指纹：名册一有改动，指纹即变，缓存随之失效。"""
+    m = store.college_map()
+    raw = json.dumps(m, ensure_ascii=False, sort_keys=True)
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12], m
+
+
 def _load(bid):
+    sig, cmap = _college_sig()
     res = store.load_cache(bid)
-    if res is not None:
+    if res is not None and res.get("college_sig") == sig:
         return res
     b = store.get_batch(bid)
     if not b:
         return None
-    res = engine.analyze(b["stored_path"], json.loads(b["config_json"] or "{}"))
+    _cfg = json.loads(b["config_json"] or "{}")
+    _cfg["college_map"] = cmap
+    res = engine.analyze(b["stored_path"], _cfg)
+    res["college_sig"] = sig
     store.save_cache(bid, res)
     return res
 
@@ -201,7 +237,8 @@ def _build_scope(sc):
     df = _filter_scope(pd.concat(frames, ignore_index=True), sc)
     cfg = ai.load_config()
     label = _scope_label(sc, ids)
-    res = engine.aggregate(df, {"rules": rules_mod.merge(cfg.get("rules")), "term": label})
+    res = engine.aggregate(df, {"rules": rules_mod.merge(cfg.get("rules")), "term": label,
+                                "college_map": store.college_map()})
     res["metrics"]["term"] = label
     res["meta"] = {"id": None, "name": label, "term": label,
                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -316,6 +353,7 @@ def _college_view(res):
     sub = df[df["college"] == col].reset_index(drop=True)
     cfg = {"rules": (res.get("config") or {}).get("rules") or {}, "term": meta.get("term") or ""}
     try:
+        cfg = {**cfg, "college_map": store.college_map()}
         view = engine.aggregate(sub, cfg) if not sub.empty else None
     except Exception:  # noqa: BLE001
         view = None
@@ -425,6 +463,22 @@ def api_password():
     return jsonify({"ok": True})
 
 
+@app.post("/api/auth/profile")
+def api_profile():
+    """本人修改个人信息（姓名、手机号）。账号、角色、学院只能由管理员维护。"""
+    u = auth.current_user()
+    d = request.get_json(force=True) or {}
+    name = (d.get("name") or "").strip()
+    phone = (d.get("phone") or "").strip()
+    if len(name) < 2:
+        return jsonify({"error": "姓名至少 2 个字"}), 400
+    if phone and (not phone.isdigit() or len(phone) not in (7, 8, 11)):
+        return jsonify({"error": "手机号格式不正确"}), 400
+    with store.conn() as c:
+        c.execute("UPDATE users SET name=?, phone=? WHERE id=?", (name, phone, u["id"]))
+    return jsonify({"ok": True, "user": auth.me_payload(store.get_user_by_id(u["id"]))})
+
+
 
 @app.get("/api/template.xlsx")
 def download_template():
@@ -464,7 +518,8 @@ def upload():
     f.save(path)
     cfg = ai.load_config()
     try:
-        res = engine.analyze(path, {"rules": cfg.get("rules"), "term": term})
+        res = engine.analyze(path, {"rules": cfg.get("rules"), "term": term,
+                                    "college_map": store.college_map()})
     except engine.EngineError as e:
         os.remove(path)
         return jsonify({"error": str(e)}), 400
@@ -534,6 +589,11 @@ def records(bid):
     reason = request.args.get("reason", "")
     grade = request.args.get("grade", "")
     q = (request.args.get("q") or "").strip()
+    d1 = (request.args.get("d1") or "").strip()
+    d2 = (request.args.get("d2") or "").strip()
+    iname = (request.args.get("iname") or "").strip()
+    tname = (request.args.get("tname") or "").strip()
+    course = (request.args.get("course") or "").strip()
     page = max(1, int(request.args.get("page", 1)))
     size = min(100, max(5, int(request.args.get("size", 20))))
     view = df
@@ -545,6 +605,19 @@ def records(bid):
         view = view[view["main_reason"] == reason]
     if grade:
         view = view[view["grade"] == grade]
+    if d1 or d2:
+        sub = view["submit_dt"]
+        if d1:
+            view = view[sub >= pd.to_datetime(d1)]
+        if d2:
+            sub2 = view["submit_dt"]
+            view = view[sub2 < pd.to_datetime(d2) + pd.Timedelta(days=1)]
+    if iname:
+        view = view[view["信息员姓名"].astype(str).str.contains(iname, na=False)]
+    if tname:
+        view = view[view["任课教师姓名"].astype(str).str.contains(tname, na=False)]
+    if course:
+        view = view[view["课程"].astype(str).str.contains(course, na=False)]
     if q:
         mask = (view["text"].str.contains(q, case=False, na=False) |
                 view["信息员姓名"].astype(str).str.contains(q, na=False) |
@@ -567,7 +640,17 @@ def records(bid):
             "valid": r.valid, "main_reason": r.main_reason, "reason": r.reason, "text": r.text,
         })
     facets = {"colleges": sorted(df["college"].unique().tolist()),
-              "reasons": sorted([x for x in df["main_reason"].unique().tolist() if x])}
+              "reasons": sorted([x for x in df["main_reason"].unique().tolist() if x]),
+              "grades": sorted([x for x in df["grade"].unique().tolist() if x]),
+              "courses": sorted([str(x) for x in df["课程"].dropna().unique().tolist()])[:400],
+              "date_from": "", "date_to": ""}
+    try:
+        dt = pd.to_datetime(df["submit_dt"], errors="coerce").dropna()
+        if len(dt):
+            facets["date_from"] = dt.min().strftime("%Y-%m-%d")
+            facets["date_to"] = dt.max().strftime("%Y-%m-%d")
+    except Exception:  # noqa: BLE001
+        pass
     return jsonify({"total": total, "page": page, "size": size, "rows": rows, "facets": facets})
 
 
@@ -759,6 +842,29 @@ def save_rules():
     return jsonify({"ok": True, "rules": merged, "warnings": errs, "recalc": recalc})
 
 
+@app.post("/api/rules/parse")
+def parse_rules_doc():
+    """上传一份制度文件，自动识别其中的参数值（只识别、不保存）。"""
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "请选择要识别的文件"}), 400
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in (".docx", ".pdf", ".xlsx", ".xlsm", ".csv", ".txt", ".md", ".json"):
+        return jsonify({"error": "支持 .docx / .pdf / .xlsx / .csv / .txt / .md"}), 400
+    tmp = os.path.join(tempfile.gettempdir(), "ruleparse_%s%s" % (uuid.uuid4().hex, ext))
+    f.save(tmp)
+    try:
+        res = ruleparse.parse_rules_file(tmp, f.filename)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": str(e)}), 400
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return jsonify(res)
+
+
 @app.post("/api/rules/reset")
 def reset_rules():
     cfg = ai.load_config()
@@ -777,10 +883,12 @@ def _recalc_all(rules):
             failed.append({"id": b["id"], "name": b["name"], "error": "源文件已丢失"})
             continue
         try:
-            res = engine.analyze(full["stored_path"], {"rules": rules, "term": full.get("term") or ""})
+            res = engine.analyze(full["stored_path"], {"rules": rules, "term": full.get("term") or "",
+                                                       "college_map": store.college_map()})
             store.update_batch_result(full["id"], res["config"], res["metrics"])
             res["meta"] = {"id": full["id"], "name": full["name"], "term": full["term"],
                            "created_at": full["created_at"], "source_name": full["source_name"]}
+            res["college_sig"] = _college_sig()[0]
             store.save_cache(full["id"], res)
             ok += 1
         except Exception as e:  # noqa: BLE001
@@ -801,12 +909,14 @@ def recalc():
     if not full:
         return jsonify({"error": "批次不存在"}), 404
     try:
-        res = engine.analyze(full["stored_path"], {"rules": rules, "term": full.get("term") or ""})
+        res = engine.analyze(full["stored_path"], {"rules": rules, "term": full.get("term") or "",
+                                                   "college_map": store.college_map()})
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": f"重算失败：{type(e).__name__} {e}"}), 400
     store.update_batch_result(full["id"], res["config"], res["metrics"])
     res["meta"] = {"id": full["id"], "name": full["name"], "term": full["term"],
                    "created_at": full["created_at"], "source_name": full["source_name"]}
+    res["college_sig"] = _college_sig()[0]
     store.save_cache(full["id"], res)
     clear_agg_cache()
     return jsonify({"ok": 1, "failed": [], "metrics": res["metrics"]})
@@ -853,6 +963,31 @@ def save_settings():
         cfg["ai"]["api_key"] = ai.load_config()["ai"]["api_key"]
     ai.save_config(cfg)
     return jsonify({"ok": True, "settings": ai.masked(cfg)})
+
+
+@app.post("/api/form-options")
+def save_form_options():
+    """督导中心与系统管理员维护评教填报的下拉选项（节次、周次范围、常用地点）。"""
+    d = request.get_json(force=True) or {}
+    src = d.get("form") if isinstance(d.get("form"), dict) else d
+    cfg = ai.load_config()
+    cur = ((cfg.get("ui") or {}).get("form") or {})
+
+    def _lines(v):
+        if isinstance(v, str):
+            v = v.splitlines()
+        return [str(x).strip() for x in (v or []) if str(x).strip()]
+
+    form = {
+        "periods": _lines(src.get("periods")) or cur.get("periods") or [],
+        "places": _lines(src.get("places")),
+        "weeks": max(1, min(30, int(src.get("weeks") or cur.get("weeks") or 20))),
+        "term_start": str(src.get("term_start") or cur.get("term_start") or "2026-09-07").strip(),
+        "allow_free": bool(src.get("allow_free", cur.get("allow_free", True))),
+    }
+    cfg.setdefault("ui", {})["form"] = form
+    ai.save_config(cfg)
+    return jsonify({"ok": True, "form": form, "settings": ai.masked(cfg)})
 
 
 @app.post("/api/settings/test")
@@ -916,9 +1051,19 @@ def list_users():
     if col:
         rows = [r for r in rows if r["role"] == "informant" and (r.get("college") or "") == col]
     for r in rows:
-        r["role_name"] = auth.ROLES.get(r["role"], r["role"])
+        r["role_name"] = auth.role_name(r["role"])
+        r["custom_role"] = auth.is_custom(r["role"])
         r["must_change"] = bool(r.get("must_change"))
-    return jsonify({"rows": rows, "roles": auth.ROLES})
+    roles = {r["code"]: r["name"] for r in store.list_roles() if r.get("status") != "停用"}
+    for k, v in auth.all_roles().items():
+        roles.setdefault(k, v)
+    cards = store.list_roles()
+    for c in cards:
+        c["in_use"] = sum(1 for r in store.list_users() if r["role"] == c["code"])
+        c["builtin"] = bool(c.get("builtin"))
+    return jsonify({"rows": rows, "roles": roles,
+                    "role_cards": cards,
+                    "builtin_pages": auth.BUILTIN_PAGES})
 
 
 @app.post("/api/users")
@@ -942,13 +1087,15 @@ def save_user():
     if me == "supervisor":
         if role == "admin" or (old and old["role"] == "admin"):
             return jsonify({"error": "督导中心不能创建或修改系统管理员账号"}), 403
-    if role not in auth.ROLES:
+    if role not in auth.all_roles():
         return jsonify({"error": "角色不正确"}), 400
     if role == "college" and not (d.get("college") or "").strip():
         return jsonify({"error": "二级学院账号必须选择所属学院"}), 400
     pw = d.get("password") or ("" if old else username)
     uid = store.upsert_user(username, name, role, d.get("college", ""), d.get("phone", ""),
                             d.get("status", "启用"), auth.hashpw(pw) if pw else None, 1)
+    if role == "informant" and (d.get("college") or "").strip():
+        store.set_informant_college(username, d["college"].strip())
     return jsonify({"ok": True, "id": uid, "initial_password": pw if not old else ""})
 
 
@@ -992,6 +1139,54 @@ def remove_user(uid):
 @app.get("/api/users/template.xlsx")
 def users_tpl():
     return _xlsx(imports.users_template(), "账号导入模板.xlsx")
+
+
+# ------------------------------------------------------------------ 角色设置（系统管理员）
+ROLE_PAGE_KEYS = ("overview,records,colleges,exam,export,files,notices,roster,users,rules,formopts,informants,certs,import,chat,my,submit")
+
+
+@app.get("/api/roles")
+def list_roles():
+    rows = store.list_roles()
+    for r in rows:
+        r["builtin"] = bool(r.get("builtin"))
+        r["in_use"] = sum(1 for u in store.list_users() if u["role"] == r["code"])
+        r["page_list"] = [] if r["builtin"] else [x for x in (r.get("pages") or "").split(",") if x]
+    return jsonify({"rows": rows, "page_keys": ROLE_PAGE_KEYS.split(","),
+                    "builtin_pages": auth.BUILTIN_PAGES})
+
+
+@app.post("/api/roles")
+def save_role():
+    d = request.get_json(force=True) or {}
+    code = re.sub(r"[^a-z0-9_]", "", (d.get("code") or "").strip().lower())
+    name = (d.get("name") or "").strip()
+    pages = [p for p in (d.get("pages") or []) if p in ROLE_PAGE_KEYS.split(",")]
+    if not name:
+        return jsonify({"error": "角色名称必填"}), 400
+    if not code:
+        return jsonify({"error": "角色编码只能用英文字母、数字和下划线"}), 400
+    if code in auth.ROLES:
+        return jsonify({"error": "内置角色的编码不能修改，请新建角色"}), 400
+    if not pages:
+        return jsonify({"error": "至少勾选一个可访问页面"}), 400
+    old = store.get_role(code)
+    store.upsert_role(code, name, ",".join(pages), builtin=0,
+                      status=d.get("status") or "启用", sort=int(d.get("sort") or 50))
+    return jsonify({"ok": True, "created": not old, "code": code})
+
+
+@app.delete("/api/roles/<code>")
+def remove_role(code):
+    r = store.get_role(code)
+    if not r:
+        return jsonify({"error": "角色不存在"}), 404
+    if r.get("builtin"):
+        return jsonify({"error": "内置角色不能删除"}), 400
+    if any(u["role"] == code for u in store.list_users()):
+        return jsonify({"error": "该角色下还有账号，请先调整这些账号的角色"}), 400
+    store.delete_role(code)
+    return jsonify({"ok": True})
 
 
 @app.post("/api/users/import")
@@ -1125,6 +1320,7 @@ def update_informant(sid):
                            d.get("status") or old.get("status") or "在册",
                            d.get("phone", old.get("phone") or ""),
                            d.get("note", old.get("note") or ""))
+    store.set_user_college(sid, mycol or d.get("college", old.get("college") or ""))
     return jsonify({"ok": True})
 
 
@@ -1421,10 +1617,69 @@ def api_docs():
         out.append({"key": r["key"], "title": r["title"], "summary": r["summary"],
                     "status": r["status"], "doc_no": r["doc_no"], "issued_at": r["issued_at"],
                     "file_name": r["file_name"], "has_file": has,
+                    "sort": r.get("sort", 50),
                     "is_pdf": ext == ".pdf",
                     "url": f"/api/docs/{r['key']}/file" if has else "",
                     "updated_at": r["updated_at"], "updated_by": r["updated_by"]})
     return jsonify({"rows": out, "can_upload": g.user["role"] in ("admin", "supervisor")})
+
+
+@app.post("/api/docs")
+def api_docs_create():
+    """新建制度文件条目（系统管理员、督导中心）。可同时上传正文。"""
+    if g.user["role"] not in ("admin", "supervisor"):
+        return jsonify({"error": "仅督导中心与系统管理员可新建制度文件"}), 403
+    if request.files.get("file") or request.form:
+        title = (request.form.get("title") or "").strip()
+        body = request.form
+    else:
+        d = request.get_json(silent=True) or {}
+        title = (d.get("title") or "").strip()
+        body = d
+    if not title:
+        return jsonify({"error": "文件标题必填"}), 400
+    key = re.sub(r"[^a-z0-9_]", "", (body.get("key") or "").strip().lower())
+    if not key:
+        key = "doc_" + uuid.uuid4().hex[:8]
+    if store.get_doc(key):
+        return jsonify({"error": "文件编码已存在，请换一个"}), 409
+    f = request.files.get("file")
+    fname = fpath = ""
+    if f and f.filename:
+        ext = os.path.splitext(f.filename)[1].lower()
+        if ext not in (".pdf", ".docx", ".doc"):
+            return jsonify({"error": "只支持 PDF 或 Word"}), 400
+        fpath = os.path.join(store.DOCS, key + ext)
+        f.save(fpath)
+        fname = f.filename
+    store.add_doc(key, title, str(body.get("summary") or "").strip(),
+                  str(body.get("status") or "试行").strip(), str(body.get("doc_no") or "").strip(),
+                  str(body.get("issued_at") or "").strip(), fname, fpath,
+                  int(body.get("sort") or 50), g.user.get("name") or g.user.get("username") or "")
+    return jsonify({"ok": True, "key": key, "has_file": bool(fpath)})
+
+
+@app.put("/api/docs/<key>")
+def api_docs_update(key):
+    if g.user["role"] not in ("admin", "supervisor"):
+        return jsonify({"error": "仅督导中心与系统管理员可修改制度文件"}), 403
+    d = request.get_json(silent=True) or {}
+    ok = store.update_doc_meta(key, d.get("title"), d.get("summary"), d.get("status"),
+                               d.get("doc_no"), d.get("issued_at"), d.get("sort"),
+                               g.user.get("name") or g.user.get("username") or "")
+    if not ok:
+        return jsonify({"error": "文件不存在"}), 404
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/docs/<key>")
+def api_docs_delete(key):
+    if g.user["role"] not in ("admin", "supervisor"):
+        return jsonify({"error": "仅督导中心与系统管理员可删除制度文件"}), 403
+    doc = store.delete_doc(key)
+    if not doc:
+        return jsonify({"error": "文件不存在"}), 404
+    return jsonify({"ok": True})
 
 
 @app.post("/api/docs/<key>/upload")
@@ -1459,6 +1714,29 @@ def api_docs_file(key):
     inline = path.lower().endswith(".pdf") and request.args.get("dl") != "1"
     return send_file(path, as_attachment=not inline,
                      download_name=doc.get("file_name") or os.path.basename(path))
+
+
+@app.get("/api/docs/<key>/preview")
+def api_docs_preview(key):
+    """浏览器内预览：PDF 直接内嵌，Word（docx）转 HTML 返回。"""
+    doc = store.get_doc(key)
+    path = (doc or {}).get("file_path") or ""
+    if not path or not os.path.exists(path):
+        return jsonify({"error": "文件尚未上传"}), 404
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        return jsonify({"type": "pdf", "url": f"/api/docs/{key}/file", "title": doc["title"]})
+    if ext == ".docx":
+        try:
+            import mammoth
+            with open(path, "rb") as f:
+                html = mammoth.convert_to_html(f).value
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"error": f"Word 解析失败：{exc}"}), 500
+        return jsonify({"type": "html", "html": html, "title": doc["title"]})
+    if ext == ".doc":
+        return jsonify({"error": "旧版 .doc 无法预览，请另存为 .docx 或 PDF 后上传"}), 400
+    return jsonify({"error": "该格式暂不支持预览"}), 400
 
 
 # ------------------------------------------------------------------ 优秀信息员奖状
@@ -1853,7 +2131,8 @@ def collect_feedback():
         df.to_excel(w, index=False, startrow=3, sheet_name="信息员随堂评教结果统计EXCEL")
     cfg = ai.load_config()
     try:
-        res = engine.analyze(path, {"rules": cfg.get("rules"), "term": ""})
+        res = engine.analyze(path, {"rules": cfg.get("rules"), "term": "",
+                                    "college_map": store.college_map()})
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": f"归集后判定失败：{type(e).__name__} {e}"}), 400
     m = res["metrics"]
@@ -1902,7 +2181,8 @@ def my_summary():
     out.update({"records": n, "valid": nv, "invalid": n - nv, "rate": nv / n if n else None})
     # 逐人指标（全量口径，规则取当前配置）
     rules = rules_mod.merge(ai.load_config().get("rules"))
-    gdf = engine.aggregate(df, {"rules": rules, "term": ""})["informants"] if not df.empty else None
+    gdf = engine.aggregate(df, {"rules": rules, "term": "",
+                                "college_map": store.college_map()})["informants"] if not df.empty else None
     if gdf is not None:
         row = gdf[gdf["信息员学号"] == sid]
         if len(row):
@@ -2040,12 +2320,30 @@ def my_options():
     def _top(bag, limit):
         return [k for k, _ in sorted(bag.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]]
 
+    # 表单选项：由「设置 → 评教表单选项」维护，历史填写继续累积
+    cfg = ai.load_config()
+    form = (cfg.get("ui") or {}).get("form") or {}
+    periods = [str(x).strip() for x in (form.get("periods") or []) if str(x).strip()]
+    if not periods:
+        periods = ["第1-2节", "第3-4节", "第5-6节", "第7-8节", "第9-10节", "第11-12节"]
+    try:
+        max_week = int(form.get("weeks") or 20)
+    except (TypeError, ValueError):
+        max_week = 20
+    max_week = max(1, min(30, max_week))
+    base_places = [str(x).strip() for x in (form.get("places") or []) if str(x).strip()]
+    place_out = base_places + [p for p in _top(places, 300) if p not in base_places]
+
     return jsonify({
         "courses": _top(courses, 400),
         "times": _top(times, 300),
-        "places": _top(places, 300),
+        "places": place_out[:400],
         "teachers": teachers,
         "course_teacher": {c: sorted(v) for c, v in course_teacher.items()},
+        "periods": periods,
+        "weeks": list(range(1, max_week + 1)),
+        "term_start": (form.get("term_start") or "2026-09-07"),
+        "allow_free": bool(form.get("allow_free", True)),
     })
 
 
@@ -2076,10 +2374,32 @@ def submit_feedback():
     if u.get("role") not in ("informant", "station"):
         return jsonify({"error": "仅信息员或站长可提交评教"}), 403
     d = request.get_json(force=True) or {}
+    # 新版表单按 日期 / 周次 / 节次 分开提交，这里拼回统一的“上课时间”
+    date_s = str(d.get("date") or "").strip()
+    if date_s:
+        week_s = str(d.get("week") or "").strip()
+        period_s = str(d.get("period") or "").strip()
+        wd = ""
+        try:
+            _dt = datetime.strptime(date_s[:10], "%Y-%m-%d")
+            wd = "星期" + "一二三四五六日"[_dt.weekday()]
+        except ValueError:
+            wd = ""
+        if not week_s:
+            form = ((ai.load_config().get("ui") or {}).get("form") or {})
+            start = form.get("term_start") or "2026-09-07"
+            try:
+                days = (datetime.strptime(date_s[:10], "%Y-%m-%d")
+                        - datetime.strptime(start, "%Y-%m-%d")).days
+                if days >= 0:
+                    week_s = "第%d周" % (days // 7 + 1)
+            except ValueError:
+                week_s = ""
+        d["class_time"] = " ".join([x for x in (date_s, week_s, wd, period_s) if x])
     need = ["course", "teacher", "class_time", "class_place", "content"]
-    miss = [k for k in need if not (d.get(k) or "").strip()]
+    miss = [k for k in need if not str(d.get(k) or "").strip()]
     if miss:
-        return jsonify({"error": "请填写课程、任课教师、上课时间、上课地点和评价内容"}), 400
+        return jsonify({"error": "请填写课程、任课教师、上课日期与节次、上课地点和评价内容"}), 400
     content = d["content"].strip()
     if len(content) < 15:
         return jsonify({"error": "评价内容过短（至少 15 字），请具体描述课堂情况"}), 400
