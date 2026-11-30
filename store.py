@@ -86,6 +86,9 @@ def init_db():
             teacher TEXT, teacher_id TEXT, course TEXT, class_time TEXT,
             class_place TEXT, content TEXT, submit_time TEXT, status TEXT DEFAULT '待归集',
             batch_id INTEGER, created_at TEXT);
+        CREATE TABLE IF NOT EXISTS cert_styles(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, data TEXT,
+            is_default INTEGER DEFAULT 0, updated_at TEXT);
         CREATE TABLE IF NOT EXISTS roles(
             code TEXT PRIMARY KEY, name TEXT, pages TEXT DEFAULT '',
             builtin INTEGER DEFAULT 0, status TEXT DEFAULT '启用',
@@ -382,6 +385,48 @@ def set_user_college(username, college):
 def delete_informant(sid):
     with conn() as c:
         return c.execute("DELETE FROM informants WHERE sid=?", (sid,)).rowcount
+
+
+# ---------------------------------------------------------------- 奖状版式
+def list_cert_styles():
+    with conn() as c:
+        rows = c.execute("SELECT * FROM cert_styles ORDER BY is_default DESC, id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_cert_style(sid):
+    with conn() as c:
+        r = c.execute("SELECT * FROM cert_styles WHERE id=?", (int(sid),)).fetchone()
+    return dict(r) if r else None
+
+
+def default_cert_style():
+    with conn() as c:
+        r = c.execute("SELECT * FROM cert_styles ORDER BY is_default DESC, id LIMIT 1").fetchone()
+    return dict(r) if r else None
+
+
+def save_cert_style(sid, name, data, is_default=None):
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    with conn() as c:
+        if sid:
+            c.execute("UPDATE cert_styles SET name=?, data=?, updated_at=? WHERE id=?",
+                      (name, data, now, int(sid)))
+            return int(sid)
+        cur = c.execute("INSERT INTO cert_styles(name,data,is_default,updated_at) VALUES(?,?,?,?)",
+                        (name, data, 1 if is_default else 0, now))
+        return int(cur.lastrowid)
+
+
+def set_default_cert_style(sid):
+    with conn() as c:
+        c.execute("UPDATE cert_styles SET is_default=0")
+        c.execute("UPDATE cert_styles SET is_default=1 WHERE id=?", (int(sid),))
+
+
+def delete_cert_style(sid):
+    with conn() as c:
+        return c.execute("DELETE FROM cert_styles WHERE id=?", (int(sid),)).rowcount
 
 
 # ---------------------------------------------------------------- 站长

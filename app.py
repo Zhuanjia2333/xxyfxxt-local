@@ -19,6 +19,7 @@ from flask import (Flask, Response, g, jsonify, redirect, render_template, reque
 
 import ai
 import auth
+import cert
 import engine
 import exporter
 import imports
@@ -86,7 +87,8 @@ def _guard():
         # 站长：只读本院数据 + 本人在「报送」页提交，不能进管理类接口
         if path.startswith(("/api/users", "/api/informants", "/api/stations", "/api/roster",
                             "/api/teachers", "/api/teaching", "/api/classes", "/api/feedback",
-                            "/api/recalc", "/api/settings", "/api/chat", "/api/certificates")):
+                            "/api/recalc", "/api/settings", "/api/chat", "/api/certificates",
+                            "/api/cert-style", "/api/cert-styles", "/api/cert-asset")):
             return jsonify({"error": "站长账号没有该操作权限", "code": "forbidden"}), 403
         if path.startswith("/api/batches") and request.method != "GET":
             return jsonify({"error": "站长账号为只读权限", "code": "forbidden"}), 403
@@ -1740,62 +1742,160 @@ def api_docs_preview(key):
 
 
 # ------------------------------------------------------------------ 优秀信息员奖状
-CERT_STYLE_KEYS = ("title", "subtitle", "issuer", "accent", "frame", "title_size", "body_size",
-                   "border", "seal_text", "show_seal", "show_score", "date_text")
+CERT_ASSET_DIR = os.path.join(BASE, "data", "cert_assets")
 
 
-def _cert_style():
-    st = dict(ai.DEFAULT_CONFIG["ui"]["cert_style"])
-    st.update((ai.load_config().get("ui") or {}).get("cert_style") or {})
-    return st
+def _cert_role_ok():
+    return (g.user or {}).get("role") in ("admin", "supervisor")
+
+
+def _cert_styles_payload():
+    rows = store.list_cert_styles()
+    if not rows:                       # 首次使用：新建一套标准样版
+        lay = cert.normalize(cert.DEFAULT_LAYOUT)
+        store.save_cert_style(None, "标准样版", json.dumps(lay, ensure_ascii=False), 1)
+        rows = store.list_cert_styles()
+    out = []
+    for r in rows:
+        try:
+            data = json.loads(r.get("data") or "{}")
+        except Exception:              # noqa: BLE001
+            data = {}
+        out.append({"id": r["id"], "name": r.get("name") or "未命名版式",
+                    "is_default": int(r.get("is_default") or 0),
+                    "updated_at": r.get("updated_at") or "",
+                    "data": cert.normalize(data)})
+    return out
+
+
+def _cert_style_by_id(sid):
+    if str(sid or "").isdigit():
+        row = store.get_cert_style(int(sid))
+        if row:
+            try:
+                return cert.normalize(json.loads(row.get("data") or "{}"))
+            except Exception:          # noqa: BLE001
+                pass
+    rows = _cert_styles_payload()
+    pick = [r for r in rows if r["is_default"]] or rows
+    return pick[0]["data"] if pick else cert.normalize({})
+
+
+@app.get("/api/cert-styles")
+def api_cert_styles():
+    if not _cert_role_ok():
+        return jsonify({"error": "奖状版式仅督导中心与系统管理员可设置"}), 403
+    return jsonify({"rows": _cert_styles_payload(), "fonts": cert.FONT_CHOICES,
+                    "aligns": cert.ALIGN_CHOICES, "labels": cert.LABELS,
+                    "order": cert.ORDER, "defaults": cert.DEFAULT_LAYOUT,
+                    "presets": cert.PRESETS})
+
+
+@app.post("/api/cert-styles")
+def api_cert_style_save():
+    if not _cert_role_ok():
+        return jsonify({"error": "奖状版式仅督导中心与系统管理员可设置"}), 403
+    d = request.get_json(force=True) or {}
+    sid = d.get("id")
+    if sid and not store.get_cert_style(sid):
+        return jsonify({"error": "版式不存在或已被删除"}), 404
+    name = str(d.get("name") or "").strip()[:30] or "未命名版式"
+    lay = cert.normalize(d.get("data") or {})
+    sid = store.save_cert_style(sid, name, json.dumps(lay, ensure_ascii=False))
+    if d.get("make_default") or not store.default_cert_style():
+        store.set_default_cert_style(sid)
+    return jsonify({"ok": True, "id": sid, "name": name, "data": lay})
+
+
+@app.post("/api/cert-styles/<int:sid>/default")
+def api_cert_style_default(sid):
+    if not _cert_role_ok():
+        return jsonify({"error": "奖状版式仅督导中心与系统管理员可设置"}), 403
+    if not store.get_cert_style(sid):
+        return jsonify({"error": "版式不存在"}), 404
+    store.set_default_cert_style(sid)
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/cert-styles/<int:sid>")
+def api_cert_style_delete(sid):
+    if not _cert_role_ok():
+        return jsonify({"error": "奖状版式仅督导中心与系统管理员可设置"}), 403
+    rows = store.list_cert_styles()
+    if len(rows) <= 1:
+        return jsonify({"error": "至少要保留一套版式"}), 400
+    row = store.get_cert_style(sid)
+    if not row:
+        return jsonify({"error": "版式不存在"}), 404
+    store.delete_cert_style(sid)
+    if int(row.get("is_default") or 0):
+        left = store.list_cert_styles()
+        if left:
+            store.set_default_cert_style(left[0]["id"])
+    return jsonify({"ok": True})
 
 
 @app.get("/api/cert-style")
 def get_cert_style():
-    if g.user["role"] not in ("admin", "supervisor"):
+    """兼容旧接口：返回当前默认版式。"""
+    if not _cert_role_ok():
         return jsonify({"error": "奖状样式仅督导中心与系统管理员可设置"}), 403
-    return jsonify({"style": _cert_style()})
+    rows = _cert_styles_payload()
+    pick = [r for r in rows if r["is_default"]] or rows
+    return jsonify({"style": pick[0]["data"], "id": pick[0]["id"]})
 
 
 @app.post("/api/cert-style")
 def save_cert_style():
-    if g.user["role"] not in ("admin", "supervisor"):
+    """兼容旧接口：把传入的版式写进默认那套。"""
+    if not _cert_role_ok():
         return jsonify({"error": "奖状样式仅督导中心与系统管理员可设置"}), 403
     d = request.get_json(force=True) or {}
-    inc = d.get("style") or {}
-    st = _cert_style()
-    for k in CERT_STYLE_KEYS:
-        if k in inc:
-            st[k] = inc[k]
-    for k in ("title", "subtitle", "issuer", "seal_text", "date_text"):
-        st[k] = str(st.get(k) or "")[:80]
-    for k in ("accent", "frame"):
-        v = str(st.get(k) or "").strip()
-        st[k] = v if v.startswith("#") and len(v) in (4, 7) else "#1F4E79"
-    for k, lo, hi, dv in (("title_size", 18, 72, 44), ("body_size", 10, 22, 14)):
-        try:
-            st[k] = max(lo, min(hi, int(float(st.get(k) or dv))))
-        except Exception:  # noqa: BLE001
-            st[k] = dv
-    if st.get("border") not in ("double", "solid", "dashed", "none"):
-        st["border"] = "double"
-    st["show_seal"] = 1 if st.get("show_seal") in (1, "1", True, "true", "on") else 0
-    st["show_score"] = 1 if st.get("show_score") in (1, "1", True, "true", "on") else 0
-    cfg = ai.load_config()
-    cfg.setdefault("ui", {})["cert_style"] = st
-    ai.save_config(cfg)
-    return jsonify({"ok": True, "style": st})
+    lay = cert.normalize(d.get("style") or d or {})
+    rows = _cert_styles_payload()
+    pick = [r for r in rows if r["is_default"]] or rows
+    sid = store.save_cert_style(pick[0]["id"], pick[0]["name"],
+                                json.dumps(lay, ensure_ascii=False))
+    store.set_default_cert_style(sid)
+    return jsonify({"ok": True, "style": lay, "id": sid})
+
+
+@app.post("/api/cert-asset")
+def cert_asset_upload():
+    if not _cert_role_ok():
+        return jsonify({"error": "仅督导中心与系统管理员可上传印章或底图"}), 403
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "请选择图片文件"}), 400
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".svg"):
+        return jsonify({"error": "仅支持 PNG、JPG、WEBP、SVG 图片"}), 400
+    if request.content_length and request.content_length > 4 * 1024 * 1024:
+        return jsonify({"error": "图片不要超过 4MB"}), 400
+    os.makedirs(CERT_ASSET_DIR, exist_ok=True)
+    name = uuid.uuid4().hex + ext
+    f.save(os.path.join(CERT_ASSET_DIR, name))
+    return jsonify({"ok": True, "url": "/api/cert-asset/" + name})
+
+
+@app.get("/api/cert-asset/<name>")
+def cert_asset_file(name):
+    if not _cert_role_ok():
+        return jsonify({"error": "没有该操作权限"}), 403
+    p = os.path.join(CERT_ASSET_DIR, os.path.basename(name))
+    if not os.path.exists(p):
+        return jsonify({"error": "图片不存在"}), 404
+    return send_file(p, max_age=86400)
 
 
 @app.get("/api/certificates")
 def certificates():
-    role = g.user["role"]
-    if role not in ("admin", "supervisor"):
+    if not _cert_role_ok():
         return jsonify({"error": "奖状打印仅督导中心与系统管理员可操作"}), 403
     bid = request.args.get("batch") or request.args.get("bid") or ""
     sids = [s for s in (request.args.get("sids") or "").split(",") if s.strip()]
     preview = request.args.get("preview") in ("1", "true", "yes")
-    st = _cert_style()
+    st = _cert_style_by_id(request.args.get("style"))
     res = _college_view(_scope_res(int(bid))) if str(bid).isdigit() else None
     if not res:
         return jsonify({"error": "请先选择批次"}), 400
@@ -1803,80 +1903,16 @@ def certificates():
     term = (res.get("meta") or {}).get("term") or (res.get("metrics") or {}).get("term") or ""
     rows = []
     if preview:
-        rows = [{"name": "张同学", "sid": "2025000001", "college": "文旅学院", "score": 93.0}]
+        rows = [{"name": "张同学", "sid": "2025000001", "college": "文旅学院",
+                 "score": 93.0, "level": "优秀", "award": (st.get("blocks") or {}).get(
+                     "body", {}).get("award") or "优秀学生信息员"}]
     else:
         pick = gdf[gdf["信息员学号"].astype(str).isin(sids)] if sids else gdf[gdf["level"] == "优秀"]
         for _, r in pick.iterrows():
             rows.append({"name": r["信息员姓名"], "sid": r["信息员学号"], "college": r.college,
                          "score": round(float(r["score_total"]), 1), "level": r["level"]})
-    return Response(_cert_html(rows, term, st), mimetype="text/html")
-
-
-def _cert_html(rows, term, style=None):
-    import html as _h
-    st = style or _cert_style()
-    title = _h.escape(str(st.get("title") or "优秀学生信息员"))
-    subtitle = _h.escape(str(st.get("subtitle") or "荣 誉 证 书"))
-    issuer = _h.escape(str(st.get("issuer") or ""))
-    accent = st.get("accent") or "#8a1f1f"
-    frame = st.get("frame") or "#1F4E79"
-    tsize = int(st.get("title_size") or 44)
-    bsize = int(st.get("body_size") or 14)
-    border_css = {"double": f"3px double {frame}", "solid": f"2px solid {frame}",
-                  "dashed": f"2px dashed {frame}", "none": "none"}.get(st.get("border") or "double",
-                                                                     f"3px double {frame}")
-    seal_html = ""
-    if int(st.get("show_seal") or 0):
-        seal_html = (f'<div class="seal">{_h.escape(str(st.get("seal_text") or "（盖章）"))}</div>')
-    date_text = _h.escape(str(st.get("date_text") or "")) or time.strftime('%Y年%m月%d日')
-    cards = []
-    for r in rows:
-        score_html = ""
-        if int(st.get("show_score") or 0):
-            score_html = f'<p class="cert-score">综合得分 {r["score"]} 分</p>'
-        cards.append(f"""
-<section class="cert">
-  <div class="cert-in">
-    <div class="cert-no">{issuer}</div>
-    <h1>{title}</h1>
-    <div class="cert-sub">{subtitle}</div>
-    <div class="cert-body">
-      <p><b>{_h.escape(str(r['name']))}</b>（学号 {_h.escape(str(r['sid']))}，{_h.escape(str(r['college']))}）：</p>
-      <p>在 {_h.escape(term or '本学年')} 学生信息员随堂评教工作中，认真履职、反馈质量突出，
-      经教育督导中心评定，授予“优秀学生信息员”称号，特发此证。</p>
-      {score_html}
-    </div>
-    <div class="cert-foot">
-      {seal_html}
-      <div class="date">{date_text}</div>
-    </div>
-  </div>
-</section>""")
-    if not cards:
-        cards.append('<section class="cert"><div class="cert-in"><p>当前范围内没有优秀信息员，请先在「信息员考核」确认名额。</p></div></section>')
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>{title}</title>
-<style>
-@page{{size:A4 landscape;margin:0}}
-*{{box-sizing:border-box}}
-body{{margin:0;font-family:"Microsoft YaHei","PingFang SC",serif;background:#f5f6f8}}
-.cert{{width:297mm;height:210mm;padding:12mm;page-break-after:always;background:#fff;margin:0 auto}}
-.cert-in{{height:100%;border:{border_css};padding:14mm 20mm;position:relative;background:
-radial-gradient(circle at 50% 42%, #ffffff 0%, #fbfcfe 60%, #f3f7fb 100%)}}
-.cert-no{{font-size:11pt;color:#7a8899;letter-spacing:2px}}
-h1{{text-align:center;font-size:{tsize}pt;color:{accent};letter-spacing:14px;margin:8mm 0 2mm;font-family:"STKaiti","KaiTi",serif}}
-.cert-sub{{text-align:center;font-size:16pt;color:{frame};letter-spacing:8px;margin-bottom:10mm}}
-.cert-body{{font-size:{bsize}pt;line-height:2.1;color:#22364a;text-indent:2em}}
-.cert-body b{{font-size:{bsize + 3}pt;color:#102a42;border-bottom:1px solid #999;padding:0 6px}}
-.cert-score{{text-align:right;color:#7a8899;font-size:12pt;text-indent:0}}
-.cert-foot{{position:absolute;left:20mm;right:20mm;bottom:16mm;display:flex;justify-content:flex-end;align-items:flex-end;gap:30mm}}
-.seal{{width:42mm;height:42mm;border:2px solid #b23a3a;border-radius:50%;color:#b23a3a;
-display:flex;align-items:center;justify-content:center;text-align:center;font-size:9pt;line-height:1.4;
-transform:rotate(-12deg);padding:3mm;white-space:nowrap}}
-.date{{font-size:12pt;color:#22364a}}
-@media print{{body{{background:#fff}} .cert{{margin:0}}}}
-</style></head><body>{''.join(cards)}
-<script>window.addEventListener("load",function(){{setTimeout(function(){{try{{window.print()}}catch(e){{}}}},400)}});</script>
-</body></html>"""
+    return Response(cert.render_html(rows, term, st, auto_print=not preview),
+                    mimetype="text/html")
 
 
 @app.get("/api/teaching")

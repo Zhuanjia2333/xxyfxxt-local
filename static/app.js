@@ -1510,104 +1510,47 @@ async function renderCerts(v) {
   const g = (S.sum && S.sum.informants) || [];
   const best = g.filter(r => r.level === "优秀").slice().sort((a, b) => (b.score || 0) - (a.score || 0));
   const term = (S.sum && (S.sum.metrics.term || "")) || "";
-  let st = { ...CERT_DEFAULT };
-  try { st = { ...CERT_DEFAULT, ...((await api("/api/cert-style")).style || {}) }; } catch (e) { /* 忽略 */ }
   v.innerHTML = `
   <div class="card">
-    <div class="card-h"><h3>优秀学生信息员荣誉证书</h3><div class="desc">A4 横向、一人一页，打开即调起打印</div></div>
+    <div class="card-h"><h3>奖状版式</h3><div class="desc">左侧预览就是打印效果：拖动文字块移动、拖右下角改宽度，右侧调字体/颜色/边框/印章；可存多套版式与预设</div></div>
+    <div class="card-pad"><div id="cd-host"><div class="muted">正在载入版式…</div></div></div>
+  </div>
+
+  <div class="card mt18">
+    <div class="card-h"><h3>优秀学生信息员荣誉证书</h3><div class="desc">A4 一人一页，按所选版式生成后调起打印</div></div>
     <div class="card-pad">
-      <div class="scope-note" style="margin-bottom:14px">当前批次：<b>${esc(term || "—")}</b>，优秀名额 ${int((S.sum.metrics||{}).quota_sum)} 名，实际评为优秀 ${best.length} 人。</div>
+      <div class="scope-note" style="margin-bottom:14px">当前批次：<b>${esc(term || "—")}</b>，优秀名额 ${int((S.sum.metrics || {}).quota_sum)} 名，实际评为优秀 ${best.length} 人。</div>
       ${best.length ? `
       <div class="row between" style="margin-bottom:8px">
         <label class="check"><input type="checkbox" id="c-all" checked> 全选</label>
         <span class="small muted">不勾选则打印全部优秀人员</span>
       </div>
-      <div class="table-wrap"><table class="data">
+      <div class="table-wrap" style="max-height:420px;overflow:auto"><table class="data">
         <thead><tr><th style="width:44px" class="center">选择</th><th>姓名</th><th>学号</th><th>学院</th><th class="num">综合得分</th></tr></thead>
         <tbody>${best.map(r => `<tr>
           <td class="center"><input type="checkbox" class="c-pick" data-sid="${esc(r.sid)}" checked></td>
           <td class="cell-strong">${esc(r.name)}</td><td class="small">${esc(r.sid)}</td>
           <td class="small">${esc(r.college)}</td><td class="num">${num(r.score)}</td></tr>`).join("")}</tbody>
       </table></div>
-      <div class="row mt18"><button class="btn primary" id="c-print">生成并打印奖状</button>
-        <span class="small muted">默认 A4 横向，一人一页；可在打印对话框里选择打印机与份数</span></div>`
+      <div class="row mt18"><button class="btn primary" id="c-print">按所选版式打印</button>
+        <span class="small muted">一人一页，纸张选 A4、横向、边距选“无”，背景图形需勾选可打印</span></div>`
       : `<div class="muted" style="padding:20px 0">当前范围内没有评为优秀的信息员，请先在「信息员考核」核对名额与得分。</div>`}
     </div>
-  </div>
-
-  <div class="card mt18">
-    <div class="card-h"><h3>奖状样式</h3><div class="desc">改动后保存，再点“预览样本”查看实际效果；打印时按保存的样式生成</div></div>
-    <div class="card-pad">
-      <div class="grid g3">
-        <div class="field"><label>主标题</label><input class="input" id="cs-title" value="${esc(st.title)}"></div>
-        <div class="field"><label>副标题</label><input class="input" id="cs-sub" value="${esc(st.subtitle)}"></div>
-        <div class="field"><label>落款单位（左上）</label><input class="input" id="cs-issuer" value="${esc(st.issuer)}"></div>
-      </div>
-      <div class="grid g3 mt12">
-        <div class="field"><label>标题颜色</label><input class="input" type="color" id="cs-accent" value="${esc(st.accent)}" style="height:38px;padding:4px"></div>
-        <div class="field"><label>边框颜色</label><input class="input" type="color" id="cs-frame" value="${esc(st.frame)}" style="height:38px;padding:4px"></div>
-        <div class="field"><label>边框线型</label>
-          <select class="input" id="cs-border">
-            <option value="double" ${st.border === "double" ? "selected" : ""}>双线</option>
-            <option value="solid" ${st.border === "solid" ? "selected" : ""}>单实线</option>
-            <option value="dashed" ${st.border === "dashed" ? "selected" : ""}>虚线</option>
-            <option value="none" ${st.border === "none" ? "selected" : ""}>无边框</option>
-          </select></div>
-      </div>
-      <div class="grid g3 mt12">
-        <div class="field"><label>标题字号（pt）</label><input class="input" id="cs-tsize" type="number" min="18" max="72" value="${st.title_size}"></div>
-        <div class="field"><label>正文字号（pt）</label><input class="input" id="cs-bsize" type="number" min="10" max="22" value="${st.body_size}"></div>
-        <div class="field"><label>落款日期</label><input class="input" id="cs-date" value="${esc(st.date_text || "")}" placeholder="留空自动取打印当天"></div>
-      </div>
-      <div class="grid g2 mt12">
-        <div class="field"><label>印章文字</label><input class="input" id="cs-seal" value="${esc(st.seal_text)}"></div>
-        <div class="field"><label>显示项</label>
-          <div class="row" style="height:38px;gap:18px;align-items:center">
-            <label class="check"><input type="checkbox" id="cs-showseal" ${Number(st.show_seal) ? "checked" : ""}> 显示印章位</label>
-            <label class="check"><input type="checkbox" id="cs-showscore" ${Number(st.show_score) ? "checked" : ""}> 显示综合得分</label>
-          </div></div>
-      </div>
-      <div class="row mt18">
-        <button class="btn primary" id="cs-save">保存样式</button>
-        <button class="btn" id="cs-preview">预览样本</button>
-        <button class="btn ghost" id="cs-reset">恢复默认</button>
-        <span class="small muted" id="cs-msg"></span>
-      </div>
-    </div>
   </div>`;
+
   const all = $("#c-all");
   if (all) all.addEventListener("change", () => $$(".c-pick", v).forEach(x => x.checked = all.checked));
   const btn = $("#c-print");
   if (btn) btn.addEventListener("click", () => {
     const sids = $$(".c-pick", v).filter(x => x.checked).map(x => x.dataset.sid);
+    const sid = $("#cd-style");
     const q = scopeQuery();
-    const url = `/api/certificates?batch=${S.batch || 0}${sids.length ? "&sids=" + encodeURIComponent(sids.join(",")) : ""}${q ? "&" + q.slice(1) : ""}`;
+    const url = `/api/certificates?batch=${S.batch || 0}${sids.length ? "&sids=" + encodeURIComponent(sids.join(",")) : ""}${sid ? "&style=" + encodeURIComponent(sid.value) : ""}${q && q.startsWith("?scope") ? "&" + q.slice(1) : q ? "&" + q.slice(1) : ""}`;
     const w = window.open(url, "_blank");
     if (!w) toast("浏览器拦截了弹出窗口，请允许后重试", true);
   });
 
-  const readStyle = () => ({
-    title: $("#cs-title").value.trim(), subtitle: $("#cs-sub").value.trim(),
-    issuer: $("#cs-issuer").value.trim(), accent: $("#cs-accent").value,
-    frame: $("#cs-frame").value, border: $("#cs-border").value,
-    title_size: Number($("#cs-tsize").value || 44), body_size: Number($("#cs-bsize").value || 14),
-    date_text: $("#cs-date").value.trim(), seal_text: $("#cs-seal").value.trim(),
-    show_seal: $("#cs-showseal").checked ? 1 : 0, show_score: $("#cs-showscore").checked ? 1 : 0,
-  });
-  const save = async (style, okText) => {
-    try {
-      await api("/api/cert-style", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ style }) });
-      toast(okText || "样式已保存");
-      await renderCerts(v);
-    } catch (e) { toast(e.message, true); }
-  };
-  $("#cs-save").addEventListener("click", () => save(readStyle(), "样式已保存，可按此打印"));
-  $("#cs-reset").addEventListener("click", () => save({ ...CERT_DEFAULT }, "已恢复默认样式"));
-  $("#cs-preview").addEventListener("click", () => {
-    const w = window.open(`/api/certificates?batch=${S.batch || 0}&preview=1`, "_blank");
-    if (!w) toast("浏览器拦截了弹出窗口，请允许后重试", true);
-  });
+  if (window.renderCertDesigner) await window.renderCertDesigner($("#cd-host"), { batch: S.batch }).catch(() => {});
 }
 
 /* ---------------------------------------------------------------- 问答 */

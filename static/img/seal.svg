@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+  <g fill="none" stroke="#C0392B">
+    <circle cx="120" cy="120" r="112" stroke-width="5.4"/>
+    <circle cx="120" cy="120" r="104" stroke-width="1.1"/>
+  </g>
+  <defs>
+    <path id="arcTop" d="M120,120 m-84,0 a84,84 0 1,1 168,0" fill="none"/>
+  </defs>
+  <text fill="#C0392B" font-family="SimSun, Songti SC, serif" font-size="23"
+        letter-spacing="4.5" font-weight="600">
+    <textPath href="#arcTop" startOffset="50%" text-anchor="middle">泸州职业技术学院</textPath>
+  </text>
+  <polygon points="120.00,82.00 125.39,98.58 142.83,98.58 128.72,108.83 134.11,125.42 120.00,115.17 105.89,125.42 111.28,108.83 97.17,98.58 114.61,98.58" fill="#C0392B"/>
+  <text x="120" y="176" fill="#C0392B" font-family="SimSun, Songti SC, serif" font-size="21"
+        letter-spacing="3.5" text-anchor="middle" font-weight="600">教育督导中心</text>
+</svg>
