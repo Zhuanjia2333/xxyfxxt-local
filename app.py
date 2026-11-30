@@ -235,7 +235,8 @@ def _build_scope(sc):
     """把选中范围的各批次记录合并后重新汇总，结果按范围缓存。"""
     batches = store.list_batches()
     key = (sc["mode"], sc["ay"], sc["term"], sc["start"], sc["end"],
-           tuple(b["id"] for b in batches), os.path.getmtime(ai.CONFIG_PATH) if os.path.exists(ai.CONFIG_PATH) else 0)
+           tuple(b["id"] for b in batches), os.path.getmtime(ai.CONFIG_PATH) if os.path.exists(ai.CONFIG_PATH) else 0,
+           _college_sig()[0])
     if key in AGG_CACHE:
         return AGG_CACHE[key]
     frames, ids = [], []
@@ -308,20 +309,75 @@ def _colleges_payload(res, mine=""):
 
 
 
-def _informants_payload(res):
-    rows = []
-    for _, r in res["informants"].iterrows():
+def _informant_roster(mine=""):
+    """名册（以学号为键）。考核页的姓名、学院、状态一律以名册为准，避免录用源表快照。"""
+    out = {}
+    try:
+        for r in store.list_informants():
+            sid = str(r.get("sid") or "").strip()
+            if not sid:
+                continue
+            if mine and (r.get("college") or "") != mine:
+                continue
+            out[sid] = r
+    except Exception:  # noqa: BLE001
+        return {}
+    return out
+
+
+def _informants_payload(res, mine=""):
+    """在册信息员考核名单：名册在册者全部在列（未提交者按 0 条计），姓名/学院/状态随名册实时更新。"""
+    g = res.get("informants")
+    if g is None:
+        return []
+    roster = _informant_roster(mine)
+    ip = (((res.get("config") or {}).get("rules") or {}).get("informant") or {})
+    rows, seen = [], set()
+    for _, r in g.iterrows():
+        sid = str(r["信息员学号"] or "").strip()
+        info = roster.get(sid) or {}
+        college = (info.get("college") or r["college"] or "")
+        if mine and college != mine:
+            continue
+        seen.add(sid)
         rows.append({
-            "college": r["college"], "name": r["信息员姓名"], "sid": r["信息员学号"],
-            "n": int(r.n), "valid": int(r.valid), "invalid": int(r.invalid), "rate": _num(r.rate, 4),
-            "course": int(r.course), "week": int(r.week), "valid_score": _num(r.valid_score),
-            "duprate": _num(r.duprate, 4), "constr": _num(r.constrrate, 4), "early": _num(r.earlyrate, 4),
+            "college": college,
+            "name": (info.get("name") or r["信息员姓名"]),
+            "sid": sid, "n": int(r.n), "valid": int(r.valid), "invalid": int(r.invalid),
+            "rate": _num(r.rate, 4), "course": int(r.course), "week": int(r.week),
+            "valid_score": _num(r.valid_score), "duprate": _num(r.duprate, 4),
+            "constr": _num(r.constrrate, 4), "early": _num(r.earlyrate, 4),
             "score": _num(r.score_total), "rank": int(r["rank"]), "quota": int(r["quota"]),
-            "level": r["level"],
+            "level": r["level"], "status": (info.get("status") or "在册"),
+            "in_roster": bool(info), "submitted": True,
             "s1": _num(r.s1), "s2": _num(r.s2), "s3": _num(r.s3),
             "s4": _num(r.s4), "s5": _num(r.s5), "s6": _num(r.s6),
         })
+    # 名册在册、但本期没有任何提交记录的人：仍应出现在考核名单里
+    for sid, info in roster.items():
+        if sid in seen or (info.get("status") or "在册") != "在册":
+            continue
+        rows.append({
+            "college": info.get("college") or "", "name": info.get("name") or "",
+            "sid": sid, "n": 0, "valid": 0, "invalid": 0, "rate": 0,
+            "course": 0, "week": 0, "valid_score": 0, "duprate": 0, "constr": 0,
+            "early": 0, "score": 0, "rank": 0, "quota": 0, "level": "不合格",
+            "status": "在册", "in_roster": True, "submitted": False,
+            "s1": 0, "s2": 0, "s3": 0, "s4": 0, "s5": 0, "s6": 0,
+        })
+    rows.sort(key=lambda x: (x["college"], -(x["score"] or 0), x["sid"]))
     return rows
+
+
+def _informant_stats(rows):
+    active = [r for r in rows if (r.get("status") or "在册") == "在册"]
+    return {
+        "total": len(rows),
+        "active": len(active),
+        "no_record": len([r for r in active if r.get("submitted") is False]),
+        "left": len([r for r in rows if (r.get("status") or "在册") != "在册"]),
+        "not_in_roster": len([r for r in rows if r.get("in_roster") is False]),
+    }
 
 
 # ------------------------------------------------------------------ 二级学院账号：数据裁剪
@@ -357,7 +413,7 @@ def _college_view(res):
         return res
     meta = res.get("meta") or {}
     sc = _scope_args()
-    key = (meta.get("id"), sc["mode"], sc["ay"], sc["term"], sc["start"], sc["end"], col)
+    key = (meta.get("id"), sc["mode"], sc["ay"], sc["term"], sc["start"], sc["end"], col, _college_sig()[0])
     if key in COLLEGE_VIEW_CACHE:
         return COLLEGE_VIEW_CACHE[key]
     df = res.get("records")
@@ -576,6 +632,7 @@ def summary(bid):
     m = dict(res["metrics"])
     m["quota_rate"] = (res["config"].get("rules") or {}).get("informant", {}).get("quota_rate", .15)
     meta = res.get("meta") or {}
+    info_rows = _informants_payload(res, mine=_my_college()) if res.get("informants") is not None else []
     return jsonify({
         "meta": {"id": bid, "name": meta.get("name") or (b or {}).get("name", ""),
                  "term": meta.get("term") or (b or {}).get("term", ""),
@@ -586,7 +643,8 @@ def summary(bid):
                  "scope_note": meta.get("scope_note") or ""},
         "metrics": m,
         "colleges": _colleges_payload(full, mine=_my_college()),
-        "informants": _informants_payload(res) if res.get("informants") is not None else [],
+        "informants": info_rows,
+        "informant_stats": _informant_stats(info_rows) if res.get("informants") is not None else {},
         "reasons": m.get("top_issues", []),
     })
 
@@ -673,7 +731,8 @@ def informants(bid):
     if not full:
         return jsonify({"error": "批次不存在"}), 404
     res = _college_view(full)
-    return jsonify({"rows": _informants_payload(res) if res.get("informants") is not None else []})
+    payload = _informants_payload(res, mine=_my_college()) if res.get("informants") is not None else []
+    return jsonify({"rows": payload, "stats": _informant_stats(payload)})
 
 
 @app.get("/api/batches/<int:bid>/colleges")
@@ -748,6 +807,19 @@ def audit_revert(aid):
     return jsonify({"ok": True, "message": msg})
 
 
+def _informants_df(res):
+    """把名册驱动的考核名单转成导出用的 DataFrame（与页面口径一致）。"""
+    rows = _informants_payload(res)
+    import pandas as _pd
+    return _pd.DataFrame([{
+        "college": r["college"], "信息员姓名": r["name"], "信息员学号": r["sid"],
+        "n": r["n"], "valid": r["valid"], "invalid": r["invalid"], "rate": r["rate"],
+        "course": r["course"], "week": r["week"], "valid_score": r["valid_score"],
+        "duprate": r["duprate"], "constrrate": r["constr"], "earlyrate": r["early"],
+        "score_total": r["score"], "rank": r["rank"], "quota": r["quota"], "level": r["level"],
+    } for r in rows])
+
+
 # ------------------------------------------------------------------ 导出
 @app.get("/api/batches/<int:bid>/export.xlsx")
 def export_xlsx(bid):
@@ -764,7 +836,12 @@ def export_xlsx(bid):
         fn = f"信息员评教源数据_{tag0}_{time.strftime('%Y%m%d')}.xlsx"
         return send_file(io.BytesIO(data), as_attachment=True, download_name=fn,
                          mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    data = exporter.build_xlsx(res, led, template=tpl)
+    res2 = dict(res)
+    try:
+        res2["informants"] = _informants_df(res)
+    except Exception:
+        pass
+    data = exporter.build_xlsx(res2, led, template=tpl)
     tag = meta.get("term") or (b or {}).get("term") or (b or {}).get("name") or "统计范围"
     tname = {"brief": "学院简报", "informant": "信息员考核单", "detail": "明细核查单"}.get(
         (request.args.get("template") or "full"), "完整台账")
@@ -1351,6 +1428,7 @@ def create_informant():
         store.upsert_user(sid, name, "informant", college, "", "启用",
                           auth.hashpw(sid), 1)
         acc = sid
+    clear_agg_cache()
     return jsonify({"ok": True, "sid": sid, "account_created": acc})
 
 
@@ -1372,6 +1450,7 @@ def update_informant(sid):
                            d.get("phone", old.get("phone") or ""),
                            d.get("note", old.get("note") or ""))
     store.set_user_college(sid, mycol or d.get("college", old.get("college") or ""))
+    clear_agg_cache()
     return jsonify({"ok": True})
 
 
@@ -1401,6 +1480,7 @@ def remove_informant(sid):
     n = store.delete_informant(sid)
     if not n:
         return jsonify({"error": "未找到该信息员"}), 404
+    clear_agg_cache()
     return jsonify({"ok": True})
 
 
@@ -1437,6 +1517,7 @@ def import_informants():
                         "accounts_created": created, "accounts_updated": 0, "accounts_disabled": 0,
                         "accounts_conflict": 0})
     synced = _sync_roster_accounts(False)
+    clear_agg_cache()
     return jsonify({"ok": len(rows), "errors": errs[:50], "error_count": len(errs),
                     "accounts_created": synced["created_count"],
                     "accounts_updated": synced["updated_count"],

@@ -257,6 +257,13 @@ async function loadSummary() {
   const bid = S.batch || 0;
   S.sum = await api(`/api/batches/${bid}/summary`);
 }
+/* 名册等基础数据改动后置空汇总，下次进入相关页面自动重取，避免页面停留在旧数据 */
+function markDataDirty() { S.sum = null; }
+async function ensureSum() {
+  if (S.sum) return;
+  if (!S.batch && S.scope.mode === "batch") return;
+  try { await loadSummary(); } catch (e) { /* 无数据时按空态处理 */ }
+}
 async function applyScope(patch) {
   Object.assign(S.scope, patch);
   localStorage.setItem("scope_json", JSON.stringify(S.scope));
@@ -369,6 +376,7 @@ async function render() {
     if (S.page === "notices") return renderNotices(v);
     if (S.page === "files") return renderFiles(v);
     if (S.page === "certs") return renderCerts(v);
+    await ensureSum();
     if (!S.sum) return renderEmpty(v);
     if (S.page === "overview") return renderOverview(v);
     if (S.page === "records") return renderRecords(v);
@@ -397,6 +405,8 @@ function renderOverview(v) {
     ? `<div class="scope-note">本学院视角：<b>${esc(mineCol)}</b>。指标按本学院信息员报送的反馈统计（与学院考核同口径）；本院任课教师被评情况见「报表导出」附表。学院排名与全校有效率可在「学院分析」查看。</div>`
     : "";
   const lv = m.levels || {};
+const ist0 = S.sum.informant_stats || {};
+const lvN = k => (S.sum.informants || []).filter(r => (r.status || "在册") === "在册" && r.submitted !== false && r.level === k).length;
   const zero = m.zero_persons || 0;
   const highAll = c.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0));
   const high = mineCol ? highAll.filter(r => r.college === mineCol) : highAll;
@@ -431,10 +441,10 @@ function renderOverview(v) {
       <div class="foot">有效 <b>${int(m.valid)}</b> · 无效 <b>${int(m.invalid)}</b></div></div>
     <div class="kpi accent"><div class="lab">有效反馈率</div><div class="val">${pct(m.rate)}</div>
       <div class="foot">判定口径：六项硬性无效＋质量分≥${S.sum.metrics.min_score || 45}</div></div>
-    <div class="kpi"><div class="lab">信息员 / 班级</div><div class="val">${int(m.informants)}<small>人</small></div>
+    <div class="kpi"><div class="lab">参与评教信息员</div><div class="val">${int(m.informants)}<small>人</small></div>
       <div class="foot">按一班一名计 <b>${int(m.classes)}</b> 个班级 · ${int(m.colleges)} 个学院</div></div>
-    <div class="kpi"><div class="lab">优秀信息员候选</div><div class="val">${int(lv["优秀"] || 0)}<small>人</small></div>
-      <div class="foot">良好 ${int(lv["良好"] || 0)} · 合格 ${int(lv["合格"] || 0)} · 不合格 ${int(lv["不合格"] || 0)}</div></div>
+    <div class="kpi"><div class="lab">优秀信息员候选</div><div class="val">${int(lvN("优秀"))}<small>人</small></div>
+      <div class="foot">良好 ${int(lvN("良好"))} · 合格 ${int(lvN("合格"))} · 不合格 ${int(lvN("不合格"))}${ist0.no_record ? ` · 未提交 ${int(ist0.no_record)}` : ""}${ist0.left ? ` · 离册 ${int(ist0.left)}` : ""}</div></div>
   </div>
 
   <div class="grid g2 mt18">
@@ -866,18 +876,23 @@ function renderColleges(v) {
 
 /* ---------------------------------------------------------------- 信息员 */
 function renderInformants(v) {
-  const rows = S.sum.informants;
-  const lv = S.sum.metrics.levels || {};
+  const rows = S.sum.informants || [];
+  const ist = S.sum.informant_stats || {};
+  const active = ist.active != null ? ist.active : rows.filter(r => (r.status || "在册") === "在册").length;
+  const noRec = ist.no_record != null ? ist.no_record : rows.filter(r => r.submitted === false).length;
+  const sub = rows.filter(r => r.submitted !== false && (r.n || 0) > 0);
+  const avgScore = sub.length ? sub.reduce((s, r) => s + (r.score || 0), 0) / sub.length : 0;
+  const cnt = lv => rows.filter(r => (r.status || "在册") === "在册" && r.submitted !== false && r.level === lv).length;
   v.innerHTML = `
   <div class="kpis">
-    <div class="kpi"><div class="lab">在册信息员</div><div class="val">${int(rows.length)}<small>人</small></div>
-      <div class="foot">覆盖 ${int(S.sum.metrics.classes)} 个班级 · ${int(S.sum.metrics.courses)} 门课程</div></div>
-    <div class="kpi accent"><div class="lab">优秀候选</div><div class="val">${int(lv["优秀"] || 0)}<small>人</small></div>
+    <div class="kpi"><div class="lab">在册信息员</div><div class="val">${int(active)}<small>人</small></div>
+      <div class="foot">覆盖 ${int(S.sum.metrics.classes)} 个班级 · ${int(S.sum.metrics.courses)} 门课程${noRec ? ` · 未提交 ${noRec} 人` : ""}</div></div>
+    <div class="kpi accent"><div class="lab">优秀候选</div><div class="val">${int(cnt("优秀"))}<small>人</small></div>
       <div class="foot">名额按 ${pct(S.sum.metrics.quota_rate || .15, 0)} 测算共 ${int(S.sum.metrics.quota_sum)} 个</div></div>
-    <div class="kpi"><div class="lab">平均综合得分</div><div class="val">${num(rows.reduce((s, r) => s + (r.score || 0), 0) / rows.length)}</div>
-      <div class="foot">满分 100 分 · 六维指标</div></div>
-    <div class="kpi"><div class="lab">不合格</div><div class="val">${int(lv["不合格"] || 0)}<small>人</small></div>
-      <div class="foot">全部无效 ${int(S.sum.metrics.zero_persons)} 人</div></div>
+    <div class="kpi"><div class="lab">平均综合得分</div><div class="val">${num(avgScore)}</div>
+      <div class="foot">满分 100 分 · 六维指标，仅计有提交者</div></div>
+    <div class="kpi"><div class="lab">不合格</div><div class="val">${int(cnt("不合格"))}<small>人</small></div>
+      <div class="foot">全部无效 ${int(S.sum.metrics.zero_persons)} 人${noRec ? ` · 本期未提交 ${noRec} 人` : ""}${ist.left ? ` · 离册 ${ist.left} 人未计入` : ""}</div></div>
   </div>
 
   <div class="card mt18">
@@ -900,15 +915,23 @@ function renderInformants(v) {
     const list = rows.filter(r => (!st.college || r.college === st.college) && (!st.level || r.level === st.level) &&
       (!st.q || r.name.includes(st.q) || String(r.sid).includes(st.q))).sort((a, b) => b.score - a.score);
     $("#i-count").textContent = `${list.length} 人`;
-    $("#i-body").innerHTML = list.map(r => `<tr>
-      <td class="center muted small">${r.rank}/${r.quota}</td><td class="cell-strong">${esc(r.name)}</td>
-      <td class="small">${esc(r.college)}</td><td class="num">${r.n}</td><td class="num">${r.valid}</td>
-      <td><div class="row" style="gap:8px;flex-wrap:nowrap">${bar(r.rate)}<span class="small">${pct(r.rate)}</span></div></td>
-      <td class="num">${r.course}</td><td class="num">${num(r.valid_score)}</td>
-      <td class="num">${pct(r.duprate)}</td>
+    $("#i-body").innerHTML = list.map(r => {
+      const off = (r.status || "在册") !== "在册";
+      const tags = `${off ? ` <span class="badge warn">${esc(r.status)}</span>` : ""}` +
+        `${r.in_roster === false ? ` <span class="badge bad">未入册</span>` : ""}` +
+        `${r.submitted === false ? ` <span class="badge plain">本期未提交</span>` : ""}`;
+      return `<tr${off ? ` style="opacity:.62"` : ""}>
+      <td class="center muted small">${r.rank ? `${r.rank}/${r.quota}` : "—"}</td>
+      <td class="cell-strong">${esc(r.name)}${tags}</td>
+      <td class="small">${esc(r.college)}</td>
+      <td class="num">${r.submitted === false ? "—" : r.n}</td><td class="num">${r.submitted === false ? "—" : r.valid}</td>
+      <td><div class="row" style="gap:8px;flex-wrap:nowrap">${bar(r.rate)}<span class="small">${r.submitted === false ? "—" : pct(r.rate)}</span></div></td>
+      <td class="num">${r.course}</td><td class="num">${r.submitted === false ? "—" : num(r.valid_score)}</td>
+      <td class="num">${r.submitted === false ? "—" : pct(r.duprate)}</td>
       <td><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="mini-bar ${r.score >= 85 ? "" : r.score >= 60 ? "low" : "bad"}" style="width:64px;flex:0 0 64px"><i style="width:${r.score}%"></i></div><span class="small">${num(r.score)}</span></div></td>
-      <td class="center">${levelBadge(r.level)}</td>
-      <td><span class="linkish small" data-i="${esc(r.sid)}">详情</span></td></tr>`).join("") ||
+      <td class="center">${off ? `<span class="badge plain">不参与考核</span>` : r.submitted === false ? `<span class="badge plain">未提交</span>` : levelBadge(r.level)}</td>
+      <td><span class="linkish small" data-i="${esc(r.sid)}">详情</span></td></tr>`;
+    }).join("") ||
       `<tr><td colspan="12" class="muted" style="text-align:center;padding:30px">没有符合条件的信息员</td></tr>`;
     $$("[data-i]", $("#i-body")).forEach(el => el.addEventListener("click", () =>
       informantDrawer(rows.find(x => String(x.sid) === el.dataset.i))));
@@ -1703,6 +1726,7 @@ const CERT_DEFAULT = {
 
 async function renderCerts(v) {
   if (!S.batch) return renderEmpty(v);
+  await ensureSum();
   const g = (S.sum && S.sum.informants) || [];
   const best = g.filter(r => r.level === "优秀").slice().sort((a, b) => (b.score || 0) - (a.score || 0));
   const term = (S.sum && (S.sum.metrics.term || "")) || "";
@@ -1776,7 +1800,8 @@ async function renderChat(v) {
       <div class="card-pad small" style="line-height:1.95">
         <div class="row between"><span class="muted">记录 / 有效</span><b>${int(S.sum.metrics.records)} / ${int(S.sum.metrics.valid)}</b></div>
         <div class="row between mt8"><span class="muted">有效率</span><b>${pct(S.sum.metrics.rate)}</b></div>
-        <div class="row between mt8"><span class="muted">信息员 / 学院</span><b>${int(S.sum.metrics.informants)} 人 / ${S.sum.metrics.colleges} 院</b></div>
+        <div class="row between mt8"><span class="muted">参与评教 / 学院</span><b>${int(S.sum.metrics.informants)} 人 / ${S.sum.metrics.colleges} 院</b></div>
+        <div class="row between mt8"><span class="muted">在册信息员</span><b>${int((S.sum.informant_stats || {}).active || S.sum.metrics.informants)} 人</b></div>
         <div class="row between mt8"><span class="muted">零有效信息员</span><b>${int(S.sum.metrics.zero_persons)} 人</b></div>
         <div class="row between mt8"><span class="muted">早于上课提交</span><b>${pct(S.sum.metrics.early_rate)}</b></div>
         <div class="divider"></div>
@@ -3207,6 +3232,7 @@ function openRosterForm(tabKey, row, onDone) {
       if (isNew) await api(f.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       else await api(`${f.url}/${encodeURIComponent(row[f.key])}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       toast(isNew ? "已新增" : "已保存");
+      if (tabKey === "informants") markDataDirty();
       closeDrawer();
       await onDone();
     } catch (e) { toast(e.message, true); }
@@ -3216,7 +3242,9 @@ function openRosterForm(tabKey, row, onDone) {
     if (!confirm(`确认删除「${row[f.key]}」这条${f.title}记录？此操作不可撤销。`)) return;
     try {
       await api(`${f.url}/${encodeURIComponent(row[f.key])}`, { method: "DELETE" });
-      toast("已删除"); closeDrawer(); await onDone();
+      toast("已删除");
+      if (tabKey === "informants") markDataDirty();
+      closeDrawer(); await onDone();
     } catch (e) { toast(e.message, true); }
   });
 }
@@ -3432,6 +3460,7 @@ async function renderRoster(v) {
         try {
           await api(`${f.url}/${encodeURIComponent(dl.dataset.key)}`, { method: "DELETE" });
           toast("已删除");
+          if (dl.dataset.del === "informants") markDataDirty();
           await renderRoster(v);
         } catch (err) { toast(err.message, true); }
         return;
@@ -3461,6 +3490,7 @@ async function renderRoster(v) {
         ? `；账号：新建 ${r.accounts_created}、对齐 ${r.accounts_updated || 0}、停用 ${r.accounts_disabled || 0}`
         : "";
       toast(`导入完成：${r.ok} 条${r.error_count ? `，跳过 ${r.error_count}` : ""}${extra}`);
+      if (target === "informants") markDataDirty();
       await renderRoster(v);
     } catch (err) { toast(err.message, true); }
   });
@@ -3533,3 +3563,4 @@ function lineChart(items) {
     <path d="${path}" fill="none" stroke="#1f4e79" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
     ${dots}${labels}</svg>`;
 }
+
