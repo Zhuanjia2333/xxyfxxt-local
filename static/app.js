@@ -406,7 +406,7 @@ function renderOverview(v) {
     : "";
   const lv = m.levels || {};
 const ist0 = S.sum.informant_stats || {};
-const lvN = k => (S.sum.informants || []).filter(r => (r.status || "在册") === "在册" && r.submitted !== false && r.level === k).length;
+const lvN = k => (S.sum.informants || []).filter(r => (r.status || "在册") === "在册" && r.level === k).length;
   const zero = m.zero_persons || 0;
   const highAll = c.slice().sort((a, b) => (b.rate || 0) - (a.rate || 0));
   const high = mineCol ? highAll.filter(r => r.college === mineCol) : highAll;
@@ -882,7 +882,7 @@ function renderInformants(v) {
   const noRec = ist.no_record != null ? ist.no_record : rows.filter(r => r.submitted === false).length;
   const sub = rows.filter(r => r.submitted !== false && (r.n || 0) > 0);
   const avgScore = sub.length ? sub.reduce((s, r) => s + (r.score || 0), 0) / sub.length : 0;
-  const cnt = lv => rows.filter(r => (r.status || "在册") === "在册" && r.submitted !== false && r.level === lv).length;
+  const cnt = lv => rows.filter(r => (r.status || "在册") === "在册" && r.level === lv).length;
   v.innerHTML = `
   <div class="kpis">
     <div class="kpi"><div class="lab">在册信息员</div><div class="val">${int(active)}<small>人</small></div>
@@ -929,7 +929,7 @@ function renderInformants(v) {
       <td class="num">${r.course}</td><td class="num">${r.submitted === false ? "—" : num(r.valid_score)}</td>
       <td class="num">${r.submitted === false ? "—" : pct(r.duprate)}</td>
       <td><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="mini-bar ${r.score >= 85 ? "" : r.score >= 60 ? "low" : "bad"}" style="width:64px;flex:0 0 64px"><i style="width:${r.score}%"></i></div><span class="small">${num(r.score)}</span></div></td>
-      <td class="center">${off ? `<span class="badge plain">不参与考核</span>` : r.submitted === false ? `<span class="badge plain">未提交</span>` : levelBadge(r.level)}</td>
+      <td class="center">${off ? `<span class="badge plain">不参与考核</span>` : levelBadge(r.level)}</td>
       <td><span class="linkish small" data-i="${esc(r.sid)}">详情</span></td></tr>`;
     }).join("") ||
       `<tr><td colspan="12" class="muted" style="text-align:center;padding:30px">没有符合条件的信息员</td></tr>`;
