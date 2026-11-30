@@ -338,6 +338,12 @@ function bindGlobal() {
 /* ---------------------------------------------------------------- 渲染入口 */
 async function render() {
   $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.page === S.page));
+  const navAct = $(".nav a.active");
+  if (navAct) {
+    const nav = navAct.closest(".nav");
+    const ar = navAct.getBoundingClientRect(), nr = nav.getBoundingClientRect();
+    if (ar.top < nr.top || ar.bottom > nr.bottom) navAct.scrollIntoView({ block: "nearest" });
+  }
   const [t, c] = PAGES[S.page] || PAGES.overview;
   const sl = scopeLabel();
   $("#page-title").textContent = t;
