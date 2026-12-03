@@ -61,7 +61,7 @@ button:disabled{opacity:.6;cursor:default}
     </form>
     {% if notice %}<div class="tip" style="color:#456">{% for line in notice.split("\n") %}{{ line }}<br>{% endfor %}</div>{% endif %}
     <div class="tip">忘记密码请联系系统管理员重置；连续输错 5 次将锁定 10 分钟。</div>
-    <div class="foot">{{ copyright or ("© " ~ org) }}{% if icp %}<div>{{ icp }}</div>{% endif %}{% if tech %}<div>{{ tech }}</div>{% endif %}</div>
+    <div class="foot">{{ copyright or ("© " ~ org) }}{% if icp %}<div><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{{ icp }}</a></div>{% endif %}{% if tech %}<div>{{ tech }}</div>{% endif %}</div>
   </div>
 </div>
 <script>

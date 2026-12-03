@@ -343,6 +343,9 @@ textarea,.modal-b textarea,.modal textarea{resize:vertical;max-width:100%;box-si
 .ticker .tick-sep{width:4px;height:4px;background:#c3cfda;border-radius:50%;display:inline-block;flex:0 0 4px}
 .ticker .t-more{flex:0 0 auto;font-size:12px;color:var(--muted)}
 .side-foot .icp{font-size:11px;color:#8ea6bd;line-height:1.6;margin-top:4px}
+.side-foot .icp a{color:inherit;text-decoration:none}
+.side-foot .icp a:hover{color:#c8d8e8}
+.foot a{color:inherit;text-decoration:none}
 .notice-item.urgent{border-left:4px solid #b23a3a;background:#fffdfd}
 .nav .notice-entry{font-weight:600}
 
